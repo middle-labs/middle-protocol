@@ -1,0 +1,37 @@
+cvm-version: "<reviewed Tinfoil CVM version>"
+cpus: 2
+memory: 8192
+
+networks:
+  billing:
+    egress: allowlist
+    allow:
+      - billing.example.com
+
+containers:
+  - name: router-zdr
+    image: "ghcr.io/your-org/router-zdr@sha256:<published image digest>"
+    user: "1000:1000"
+    networks: [billing]
+    ipc: none
+    read_only: true
+    memory: "512m"
+    pids_limit: 192
+    env:
+      - ROUTER_PORT: "8080"
+      - ROUTER_PAYMENT_URL: "https://billing.example.com"
+      - ROUTER_CHAIN_GENESIS: "<chain genesis hash>"
+      - ROUTER_PROGRAM_ID: "<marketplace program ID>"
+      - ROUTER_MANIFEST_JSON
+    secrets:
+      - ROUTER_PAYMENT_TOKEN
+
+shim:
+  upstream-port: 8080
+  paths:
+    - /v1/router/deployment
+    - /v1/router/start
+    - /v1/router/release
+    - /v1/models
+    - /v1/messages/count_tokens
+    - /v1/responses/input_tokens

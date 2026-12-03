@@ -1,0 +1,24 @@
+[package]
+name = "untethered-protocol"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+license = "Apache-2.0"
+description = "Shared protocol types, manifest commitments, voucher signing/verification, Solana account decoding, and inference wire dialects for Untethered Router."
+
+[dependencies]
+base64 = "0.22"
+borsh = { version = "1.5", features = ["derive"] }
+bs58 = "0.5"
+ed25519-dalek = { version = "2.2", default-features = false, features = ["std", "zeroize"] }
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+url = "2.5"
+uuid = { version = "1", features = ["v4"] }
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ['cfg(kani)']

@@ -1,0 +1,41 @@
+{
+  "schema": "untethered.trust-receipt.v1",
+  "timestampBucket": "2026-11-30T17:45:00Z",
+  "privacy": {
+    "tier": "attested-e2ee:nitro",
+    "pcr0": "171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717",
+    "pcr3": "181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818",
+    "quoteSha256": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+    "tlsPeerKeySha256": "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
+  },
+  "registry": {
+    "network": "devnet",
+    "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+    "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+    "manifestHash": "48b4fb287821d5ed89a8f133f43314b010813345ab32fd774ac7b15320b1aa32",
+    "evidenceHash": "a43545742a9231f5297d4e4d6cf9549a3f223676bffe1c95f068cc779cf2ed27",
+    "certifications": [
+      {
+        "label": "zdr-canary",
+        "expiresAt": 1827532800,
+        "evidenceHash": "a43545742a9231f5297d4e4d6cf9549a3f223676bffe1c95f068cc779cf2ed27"
+      },
+      {
+        "label": "tee-nitro",
+        "expiresAt": 1827532800,
+        "evidenceHash": "a43545742a9231f5297d4e4d6cf9549a3f223676bffe1c95f068cc779cf2ed27"
+      }
+    ]
+  },
+  "retention": {
+    "promptStored": false,
+    "responseStored": false,
+    "cacheRetainedTokens": 0,
+    "zdrCanaryImageDigest": "sha256:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+  },
+  "payment": {
+    "mode": "direct-channel",
+    "costUnits": "200",
+    "contentSentToBilling": false
+  }
+}

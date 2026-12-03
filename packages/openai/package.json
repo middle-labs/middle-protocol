@@ -1,0 +1,20 @@
+{
+  "name": "@untethered-router/openai",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "files": [
+    "dist/index.js",
+    "dist/index.d.ts"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "openai": "7.62.0",
+    "@untethered-router/client": "0.1.0"
+  }
+}

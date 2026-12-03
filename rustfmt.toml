@@ -1,0 +1,2 @@
+# rustfmt defaults. `cargo fmt --check` in `just check` and CI enforces them.
+edition = "2021"

@@ -1,0 +1,15 @@
+[workspace]
+members = [
+    "programs/inference_marketplace",
+    "crates/test-multisig-proxy",
+    "crates/untethered-protocol",
+    "crates/untethered-nitro",
+    "crates/untethered-transport-napi",
+    "crates/untethered-router",
+]
+resolver = "2"
+
+[profile.release]
+overflow-checks = true
+lto = "fat"
+codegen-units = 1

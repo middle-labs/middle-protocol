@@ -1,0 +1,21 @@
+{
+  "name": "@untethered-router/api",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "dependencies": {
+    "effect": "4.1.5",
+    "@untethered-router/protocol": "0.1.0",
+    "@untethered-router/transport": "0.1.0",
+    "@untethered-router/client": "0.1.0",
+    "@anchor-lang/core": "2.0.0-rc.4",
+    "@solana/kit": "8.6.0"
+  },
+  "devDependencies": {
+    "@anthropic-ai/sdk": "1.12.0",
+    "openai": "7.62.0",
+    "@untethered-router/anthropic": "0.1.0",
+    "@untethered-router/openai": "0.1.0"
+  }
+}

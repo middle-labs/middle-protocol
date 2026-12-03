@@ -1,0 +1,17 @@
+/node_modules/
+/target/
+/.anchor/
+__pycache__/
+.venv/
+*.eif
+*.sqlite*
+*.keypair.json
+.env
+/packages/*/dist/
+/packages/transport/native/
+/apps/*/dist/
+/apps/dashboard/node_modules/
+/apps/dashboard/.next/
+/apps/dashboard/out/
+*.tsbuildinfo
+/.taste-skill/

@@ -1,0 +1,11 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./packages/protocol" },
+    { "path": "./packages/transport" },
+    { "path": "./packages/client" },
+    { "path": "./packages/anthropic" },
+    { "path": "./packages/openai" },
+    { "path": "./apps/api" }
+  ]
+}

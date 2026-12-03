@@ -1,0 +1,7 @@
+**
+!offchain/
+offchain/**
+!offchain/provider.nsm.lock
+!offchain/provider.requirements.txt
+!offchain/provider.py
+!offchain/tee.py

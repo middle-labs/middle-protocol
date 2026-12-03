@@ -1,0 +1,18 @@
+{
+  "version": 3,
+  "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+  "endpoint": "https://nitro-devnet.untethered.example:8443",
+  "model": "deepseek-v4.1-flash",
+  "prices": {
+    "input": "290000",
+    "output": "990000",
+    "cacheRead": "29000",
+    "cacheWrite": "290000"
+  },
+  "minimumCharge": "200",
+  "privacy": {
+    "tier": "attested-e2ee",
+    "pcr0": "171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717",
+    "pcr3": "181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818"
+  }
+}

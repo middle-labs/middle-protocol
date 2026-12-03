@@ -1,0 +1,16 @@
+[toolchain]
+anchor_version = "2.0.0-rc.4"
+solana_version = "4.0.3"
+
+[features]
+resolution = true
+skip-lint = false
+
+[programs.localnet]
+inference_marketplace = "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP"
+
+[provider]
+cluster = "localnet"
+wallet = "~/.config/solana/id.json"
+
+[hooks]

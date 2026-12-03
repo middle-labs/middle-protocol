@@ -1,0 +1,53 @@
+[package]
+name = "untethered-router"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+license = "Apache-2.0"
+description = "High-performance Rust inference provider API, payment authorizer, and standalone buyer REST bridge for Untethered Router."
+
+[[bin]]
+name = "untethered-router"
+path = "src/main.rs"
+
+[dependencies]
+aws-lc-rs = "1.19"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+base64 = "0.22"
+borsh = "1.5"
+bs58 = "0.5"
+bytes = "1"
+clap = { version = "4.5", features = ["derive"] }
+deadpool-postgres = "0.14"
+ed25519-dalek = { version = "2.2", default-features = false, features = ["std", "zeroize"] }
+hex = "0.4"
+http = "1"
+hyper = { version = "1", features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1", features = ["tokio", "http1", "service"] }
+libc = "0.2"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots-no-provider"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+rustls-pemfile = "2.2"
+rustls-pki-types = "1.12"
+rustls-webpki = { version = "0.103", default-features = false, features = ["aws-lc-rs", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+subtle = "2.6"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "process", "signal"] }
+tokio-postgres = "0.7"
+tokio-postgres-rustls = "0.14"
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+tower = { version = "0.5", features = ["util"] }
+untethered-nitro = { path = "../untethered-nitro" }
+untethered-protocol = { path = "../untethered-protocol" }
+url = "2.5"
+uuid = { version = "1", features = ["v4"] }
+webpki-roots = "1"
+x509-parser = "0.18"
+zeroize = "1.9"
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "aws_lc_rs", "pem"] }

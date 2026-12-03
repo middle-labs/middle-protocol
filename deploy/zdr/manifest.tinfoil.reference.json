@@ -1,0 +1,19 @@
+{
+  "version": 3,
+  "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+  "endpoint": "https://tinfoil-devnet.untethered.example",
+  "model": "deepseek-v4.1-flash",
+  "prices": {
+    "input": "290000",
+    "output": "990000",
+    "cacheRead": "29000",
+    "cacheWrite": "290000"
+  },
+  "minimumCharge": "200",
+  "privacy": {
+    "tier": "attested-e2ee",
+    "backend": "tinfoil",
+    "configRepo": "untethered-router/zdr-config",
+    "releaseDigest": "4545454545454545454545454545454545454545454545454545454545454545"
+  }
+}

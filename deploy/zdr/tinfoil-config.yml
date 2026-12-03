@@ -1,0 +1,39 @@
+# Parameterized Tinfoil AMD SEV-SNP configuration template for Untethered Router (Devnet).
+# Render concrete values with: node scripts/tee-tinfoil.mjs --step render-config ...
+cvm-version: "${TINFOIL_CVM_VERSION}"
+cpus: 2
+memory: 8192
+
+networks:
+  billing:
+    egress: allowlist
+    allow:
+      - ${ROUTER_BILLING_HOST}
+
+containers:
+  - name: router-zdr
+    image: "${ZDR_IMAGE_REF}"
+    user: "1000:1000"
+    networks: [billing]
+    ipc: none
+    read_only: true
+    memory: "512m"
+    pids_limit: 192
+    env:
+      - ROUTER_PORT: "8080"
+      - ROUTER_PAYMENT_URL: "https://${ROUTER_BILLING_HOST}"
+      - ROUTER_CHAIN_GENESIS: "${ROUTER_CHAIN_GENESIS:-EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG}"
+      - ROUTER_PROGRAM_ID: "${ROUTER_PROGRAM_ID:-6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP}"
+      - ROUTER_MANIFEST_JSON
+    secrets:
+      - ROUTER_PAYMENT_TOKEN
+
+shim:
+  upstream-port: 8080
+  paths:
+    - /v1/router/deployment
+    - /v1/router/start
+    - /v1/router/release
+    - /v1/models
+    - /v1/messages/count_tokens
+    - /v1/responses/input_tokens

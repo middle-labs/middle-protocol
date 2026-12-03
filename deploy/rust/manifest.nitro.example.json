@@ -1,0 +1,18 @@
+{
+  "version": 3,
+  "provider": "<PROVIDER_PUBKEY_BASE58>",
+  "endpoint": "https://<ENCLAVE_PUBLIC_HOST>:8443",
+  "model": "deepseek-v4.1-flash",
+  "prices": {
+    "input": "290000",
+    "output": "990000",
+    "cacheRead": "29000",
+    "cacheWrite": "290000"
+  },
+  "minimumCharge": "200",
+  "privacy": {
+    "tier": "attested-e2ee",
+    "pcr0": "<96_LOWERCASE_HEX_CHARS_FROM_NITRO_CLI_BUILD_ENCLAVE>",
+    "pcr3": "<96_LOWERCASE_HEX_CHARS_FROM_IAM_ROLE_OR_NITRO_CLI_PCRS>"
+  }
+}

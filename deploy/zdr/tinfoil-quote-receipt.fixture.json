@@ -1,0 +1,41 @@
+{
+  "schema": "untethered.trust-receipt.v1",
+  "timestampBucket": "2026-11-30T17:45:00Z",
+  "privacy": {
+    "tier": "attested-e2ee:tinfoil",
+    "configRepo": "untethered-router/zdr-config",
+    "releaseDigest": "4545454545454545454545454545454545454545454545454545454545454545",
+    "quoteSha256": "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+    "tlsPeerKeySha256": "f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6"
+  },
+  "registry": {
+    "network": "devnet",
+    "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+    "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+    "manifestHash": "f1df673f8977fb3a06e5e9d4838c1c385f1eef87f7cb17c99a56d461228bf84c",
+    "evidenceHash": "a43545742a9231f5297d4e4d6cf9549a3f223676bffe1c95f068cc779cf2ed27",
+    "certifications": [
+      {
+        "label": "zdr-canary",
+        "expiresAt": 1827532800,
+        "evidenceHash": "a43545742a9231f5297d4e4d6cf9549a3f223676bffe1c95f068cc779cf2ed27"
+      },
+      {
+        "label": "tee-snp",
+        "expiresAt": 1827532800,
+        "evidenceHash": "a43545742a9231f5297d4e4d6cf9549a3f223676bffe1c95f068cc779cf2ed27"
+      }
+    ]
+  },
+  "retention": {
+    "promptStored": false,
+    "responseStored": false,
+    "cacheRetainedTokens": 0,
+    "zdrCanaryImageDigest": "sha256:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+  },
+  "payment": {
+    "mode": "ephemeral-rings-channel",
+    "costUnits": "200",
+    "contentSentToBilling": false
+  }
+}

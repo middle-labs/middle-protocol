@@ -1,0 +1,21 @@
+{
+  "name": "@untethered-router/client",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "files": [
+    "dist/index.js",
+    "dist/index.d.ts"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "effect": "4.1.5",
+    "@untethered-router/protocol": "0.1.0",
+    "@untethered-router/transport": "0.1.0"
+  }
+}

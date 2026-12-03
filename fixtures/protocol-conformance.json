@@ -1,0 +1,1646 @@
+{
+  "version": 1,
+  "description": "Shared cross-language protocol conformance vectors verified by Rust (crates/untethered-protocol), Anchor (programs/inference_marketplace), TypeScript SDK (packages/protocol, packages/client), Offchain CLI (offchain/marketplace.mjs), and Dashboard (apps/dashboard/src/lib/protocol.ts).",
+  "manifests": [
+    {
+      "name": "devnet-zde-deepseek",
+      "manifest": {
+        "version": 3,
+        "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+        "endpoint": "https://untethered-router-devnet.fly.dev",
+        "model": "deepseek-v4.1-flash",
+        "prices": {
+          "input": "290000",
+          "output": "990000",
+          "cacheRead": "29000",
+          "cacheWrite": "290000"
+        },
+        "minimumCharge": "200",
+        "privacy": {
+          "tier": "zde",
+          "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727"
+        }
+      },
+      "expectedManifestHashHex": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+      "expectedZdeAdmissionHashHex": "e2e1a970302db1d3a1cb05f0e346e8c8777b81b7199b49ee64da5fa8d7effe57"
+    },
+    {
+      "name": "devnet-zde-normalized-origin",
+      "manifest": {
+        "version": 3,
+        "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+        "endpoint": "https://UNTETHERED-ROUTER-DEVNET.fly.dev:443/",
+        "model": "deepseek-v4.1-flash",
+        "prices": {
+          "input": "290000",
+          "output": "990000",
+          "cacheRead": "29000",
+          "cacheWrite": "290000"
+        },
+        "minimumCharge": "200",
+        "privacy": {
+          "tier": "zde",
+          "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727"
+        }
+      },
+      "expectedManifestHashHex": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+      "expectedZdeAdmissionHashHex": "e2e1a970302db1d3a1cb05f0e346e8c8777b81b7199b49ee64da5fa8d7effe57"
+    },
+    {
+      "name": "nitro-attested-e2ee",
+      "manifest": {
+        "version": 3,
+        "provider": "11111111111111111111111111111111",
+        "endpoint": "https://enclave.inference.example:8443",
+        "model": "sentiment-v1",
+        "prices": {
+          "input": "2500000",
+          "output": "10000000",
+          "cacheRead": "1250000",
+          "cacheWrite": "3750000"
+        },
+        "minimumCharge": "50",
+        "privacy": {
+          "tier": "attested-e2ee",
+          "pcr0": "171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717",
+          "pcr3": "181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818"
+        }
+      },
+      "expectedManifestHashHex": "ff5567781b751c455e31195889474f080fba183ff44281931e57c70debe8177e"
+    },
+    {
+      "name": "tinfoil-attested-e2ee",
+      "manifest": {
+        "version": 3,
+        "provider": "11111111111111111111111111111111",
+        "endpoint": "https://tinfoil.inference.example",
+        "model": "llama-3.3-70b",
+        "prices": {
+          "input": "500000",
+          "output": "1500000",
+          "cacheRead": "50000",
+          "cacheWrite": "625000"
+        },
+        "minimumCharge": "1000",
+        "privacy": {
+          "tier": "attested-e2ee",
+          "backend": "tinfoil",
+          "configRepo": "untethered-router/zdr-config",
+          "releaseDigest": "4545454545454545454545454545454545454545454545454545454545454545"
+        }
+      },
+      "expectedManifestHashHex": "4b7666c31f88464c0e8906fd73fcc0d430b284b50417b02ca7e8dbf935678df4"
+    }
+  ],
+  "pricing": [
+    {
+      "name": "zero-usage-applies-floor",
+      "prices": {
+        "input": "290000",
+        "output": "990000",
+        "cacheRead": "29000",
+        "cacheWrite": "290000"
+      },
+      "minimumCharge": "200",
+      "usage": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      },
+      "expectedMeteredUnits": "0",
+      "expectedChargeUnits": "200"
+    },
+    {
+      "name": "single-numerator-unit-rounds-up",
+      "prices": {
+        "input": "1",
+        "output": "0",
+        "cacheRead": "0",
+        "cacheWrite": "0"
+      },
+      "minimumCharge": "1",
+      "usage": {
+        "input": 1,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      },
+      "expectedMeteredUnits": "1",
+      "expectedChargeUnits": "1"
+    },
+    {
+      "name": "exact-million-boundary-no-extra-unit",
+      "prices": {
+        "input": "1",
+        "output": "0",
+        "cacheRead": "0",
+        "cacheWrite": "0"
+      },
+      "minimumCharge": "1",
+      "usage": {
+        "input": 1000000,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      },
+      "expectedMeteredUnits": "1",
+      "expectedChargeUnits": "1"
+    },
+    {
+      "name": "one-past-million-boundary-rounds-up",
+      "prices": {
+        "input": "1",
+        "output": "0",
+        "cacheRead": "0",
+        "cacheWrite": "0"
+      },
+      "minimumCharge": "1",
+      "usage": {
+        "input": 1000001,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      },
+      "expectedMeteredUnits": "2",
+      "expectedChargeUnits": "2"
+    },
+    {
+      "name": "four-buckets-summed-before-single-ceil-above-floor",
+      "prices": {
+        "input": "2500000",
+        "output": "10000000",
+        "cacheRead": "1250000",
+        "cacheWrite": "3750000"
+      },
+      "minimumCharge": "50",
+      "usage": {
+        "input": 10,
+        "output": 4,
+        "cacheRead": 5,
+        "cacheWrite": 2
+      },
+      "expectedMeteredUnits": "79",
+      "expectedChargeUnits": "79"
+    },
+    {
+      "name": "four-buckets-below-floor",
+      "prices": {
+        "input": "2500000",
+        "output": "10000000",
+        "cacheRead": "1250000",
+        "cacheWrite": "3750000"
+      },
+      "minimumCharge": "100",
+      "usage": {
+        "input": 10,
+        "output": 4,
+        "cacheRead": 5,
+        "cacheWrite": 2
+      },
+      "expectedMeteredUnits": "79",
+      "expectedChargeUnits": "100"
+    },
+    {
+      "name": "four-buckets-equal-to-floor",
+      "prices": {
+        "input": "2500000",
+        "output": "10000000",
+        "cacheRead": "1250000",
+        "cacheWrite": "3750000"
+      },
+      "minimumCharge": "79",
+      "usage": {
+        "input": 10,
+        "output": 4,
+        "cacheRead": 5,
+        "cacheWrite": 2
+      },
+      "expectedMeteredUnits": "79",
+      "expectedChargeUnits": "79"
+    },
+    {
+      "name": "devnet-small-prompt-hits-floor",
+      "prices": {
+        "input": "290000",
+        "output": "990000",
+        "cacheRead": "29000",
+        "cacheWrite": "290000"
+      },
+      "minimumCharge": "200",
+      "usage": {
+        "input": 42,
+        "output": 18,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      },
+      "expectedMeteredUnits": "30",
+      "expectedChargeUnits": "200"
+    },
+    {
+      "name": "devnet-typical-chat-exceeds-floor",
+      "prices": {
+        "input": "290000",
+        "output": "990000",
+        "cacheRead": "29000",
+        "cacheWrite": "290000"
+      },
+      "minimumCharge": "200",
+      "usage": {
+        "input": 1200,
+        "output": 350,
+        "cacheRead": 500,
+        "cacheWrite": 100
+      },
+      "expectedMeteredUnits": "738",
+      "expectedChargeUnits": "738"
+    },
+    {
+      "name": "zero-rates-with-nonzero-minimum",
+      "prices": {
+        "input": "0",
+        "output": "0",
+        "cacheRead": "0",
+        "cacheWrite": "0"
+      },
+      "minimumCharge": "7",
+      "usage": {
+        "input": 10,
+        "output": 4,
+        "cacheRead": 5,
+        "cacheWrite": 2
+      },
+      "expectedMeteredUnits": "0",
+      "expectedChargeUnits": "7"
+    },
+    {
+      "name": "large-safe-token-volume",
+      "prices": {
+        "input": "1000000000",
+        "output": "2500000000",
+        "cacheRead": "100000000",
+        "cacheWrite": "500000000"
+      },
+      "minimumCharge": "2000",
+      "usage": {
+        "input": 1000000,
+        "output": 500000,
+        "cacheRead": 250000,
+        "cacheWrite": 125000
+      },
+      "expectedMeteredUnits": "2337500000",
+      "expectedChargeUnits": "2337500000"
+    }
+  ],
+  "vouchers": [
+    {
+      "name": "zero-cumulative",
+      "program": "3yW3PMGuDvKYHDCq4PTttbmh8uqn8UihCCUaMR1zhLua",
+      "channel": "3QsnAjymgKY9jmH3kaYnqYuWikXBaSptLFmUAUuVTXk2",
+      "channelIdHex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "cumulative": "0",
+      "programHex": "2c30bc6ee89243af03372926fbf17a5abaf3f3eddbfb578b9c6d973e2c224f65",
+      "channelHex": "23d525ef81e8736393c48d06bac52a8530c37708ae3ae64895464cb925390887",
+      "expectedMessageHex": "494e464552454e43455f4348414e4e454c5f56312c30bc6ee89243af03372926fbf17a5abaf3f3eddbfb578b9c6d973e2c224f6523d525ef81e8736393c48d06bac52a8530c37708ae3ae64895464cb92539088700000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    },
+    {
+      "name": "typical-devnet-voucher",
+      "program": "3yW3PMGuDvKYHDCq4PTttbmh8uqn8UihCCUaMR1zhLua",
+      "channel": "3QsnAjymgKY9jmH3kaYnqYuWikXBaSptLFmUAUuVTXk2",
+      "channelIdHex": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "cumulative": "123456789",
+      "programHex": "2c30bc6ee89243af03372926fbf17a5abaf3f3eddbfb578b9c6d973e2c224f65",
+      "channelHex": "23d525ef81e8736393c48d06bac52a8530c37708ae3ae64895464cb925390887",
+      "expectedMessageHex": "494e464552454e43455f4348414e4e454c5f56312c30bc6ee89243af03372926fbf17a5abaf3f3eddbfb578b9c6d973e2c224f6523d525ef81e8736393c48d06bac52a8530c37708ae3ae64895464cb9253908870123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef15cd5b0700000000"
+    },
+    {
+      "name": "u64-max-cumulative",
+      "program": "11111111111111111111111111111111",
+      "channel": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+      "channelIdHex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "cumulative": "18446744073709551615",
+      "programHex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "channelHex": "c10e370e4f818873eae8ba2abf26236b4781a83bc7d8157ab132066fe039286e",
+      "expectedMessageHex": "494e464552454e43455f4348414e4e454c5f56310000000000000000000000000000000000000000000000000000000000000000c10e370e4f818873eae8ba2abf26236b4781a83bc7d8157ab132066fe039286effffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    }
+  ],
+  "spendIntents": [
+    {
+      "name": "chat-completions-devnet",
+      "intent": {
+        "network": "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG",
+        "program": "3yW3PMGuDvKYHDCq4PTttbmh8uqn8UihCCUaMR1zhLua",
+        "channel": "3QsnAjymgKY9jmH3kaYnqYuWikXBaSptLFmUAUuVTXk2",
+        "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+        "nonce": "nonce-0123456789abcdef",
+        "path": "/v1/chat/completions",
+        "baseline": "1000",
+        "maxCharge": "50000",
+        "expiresAt": 1796583843
+      },
+      "expectedCanonicalJson": "[\"UNTETHERED_ROUTER_SPEND_INTENT_V2\",\"EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG\",\"3yW3PMGuDvKYHDCq4PTttbmh8uqn8UihCCUaMR1zhLua\",\"3QsnAjymgKY9jmH3kaYnqYuWikXBaSptLFmUAUuVTXk2\",\"3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8\",\"nonce-0123456789abcdef\",\"/v1/chat/completions\",\"1000\",\"50000\",1796583843]",
+      "expectedSha256Hex": "f3433c1524c651298bf4f46df1ba447b5e12b4ceacd6f69151993e05ecbdd766"
+    },
+    {
+      "name": "anthropic-messages-zero-baseline",
+      "intent": {
+        "network": "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG",
+        "program": "3yW3PMGuDvKYHDCq4PTttbmh8uqn8UihCCUaMR1zhLua",
+        "channel": "3QsnAjymgKY9jmH3kaYnqYuWikXBaSptLFmUAUuVTXk2",
+        "manifestHash": "ff5567781b751c455e31195889474f080fba183ff44281931e57c70debe8177e",
+        "nonce": "0000000000000000",
+        "path": "/v1/messages",
+        "baseline": "0",
+        "maxCharge": "250000",
+        "expiresAt": 1800000000
+      },
+      "expectedCanonicalJson": "[\"UNTETHERED_ROUTER_SPEND_INTENT_V2\",\"EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG\",\"3yW3PMGuDvKYHDCq4PTttbmh8uqn8UihCCUaMR1zhLua\",\"3QsnAjymgKY9jmH3kaYnqYuWikXBaSptLFmUAUuVTXk2\",\"ff5567781b751c455e31195889474f080fba183ff44281931e57c70debe8177e\",\"0000000000000000\",\"/v1/messages\",\"0\",\"250000\",1800000000]",
+      "expectedSha256Hex": "a40f7bb215d57199cddfe6c81d290d352854edb1c0e3361c111111240e989971"
+    }
+  ],
+  "trustReceipts": {
+    "timestampBuckets": [
+      {
+        "name": "epoch-zero",
+        "unixSeconds": 0,
+        "isoInput": "1970-01-01T00:00:00Z",
+        "expectedBucket": "1970-01-01T00:00:00Z"
+      },
+      {
+        "name": "leap-day-exact-boundary",
+        "unixSeconds": 1709250900,
+        "isoInput": "2024-02-29T23:55:00Z",
+        "expectedBucket": "2024-02-29T23:55:00Z"
+      },
+      {
+        "name": "leap-day-mid-window",
+        "unixSeconds": 1709251199,
+        "isoInput": "2024-02-29T23:59:59Z",
+        "expectedBucket": "2024-02-29T23:55:00Z"
+      },
+      {
+        "name": "five-minute-mid-window",
+        "unixSeconds": 1796060999,
+        "isoInput": "2026-11-30T17:49:59.999Z",
+        "expectedBucket": "2026-11-30T17:45:00Z"
+      },
+      {
+        "name": "five-minute-exact-boundary",
+        "unixSeconds": 1796061000,
+        "isoInput": "2026-11-30T17:50:00.000Z",
+        "expectedBucket": "2026-11-30T17:50:00Z"
+      },
+      {
+        "name": "end-of-day-utc",
+        "unixSeconds": 1796083199,
+        "isoInput": "2026-11-30T23:59:59Z",
+        "expectedBucket": "2026-11-30T23:55:00Z"
+      },
+      {
+        "name": "non-utc-offset-minus-five",
+        "unixSeconds": 1796060830,
+        "isoInput": "2026-11-30T12:47:10-05:00",
+        "expectedBucket": "2026-11-30T17:45:00Z"
+      }
+    ],
+    "valid": [
+      {
+        "name": "zde-hosted-credit-with-bucket-tls-canary-and-zdrcanary",
+        "expectedTier": "zde",
+        "expectedHardwareAttested": false,
+        "expectedVerificationLevel": "policy-claim-only",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "timestampBucket": "2026-11-30T17:45:00Z",
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727",
+            "tlsPeerKeySha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "certifications": [
+              {
+                "label": "zdrcanary",
+                "expiresAt": 1796000000,
+                "evidenceHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+              }
+            ]
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0,
+            "zdrCanaryImageDigest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          },
+          "payment": {
+            "mode": "hosted-credit",
+            "costUnits": "200",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "nitro-ephemeral-rings-omitted-bucket-empty-certs",
+        "expectedTier": "attested-e2ee:nitro",
+        "expectedHardwareAttested": true,
+        "expectedVerificationLevel": "hardware-attested-tee",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "privacy": {
+            "tier": "attested-e2ee:nitro",
+            "pcr0": "171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717",
+            "pcr3": "181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818",
+            "quoteSha256": "1111111111111111111111111111111111111111111111111111111111111111",
+            "tlsPeerKeySha256": "2222222222222222222222222222222222222222222222222222222222222222"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "11111111111111111111111111111111",
+            "manifestHash": "ff5567781b751c455e31195889474f080fba183ff44281931e57c70debe8177e",
+            "evidenceHash": "3333333333333333333333333333333333333333333333333333333333333333",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "ephemeral-rings-channel",
+            "costUnits": "0",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "tinfoil-direct-channel-with-hyphenated-zdr-canary",
+        "expectedTier": "attested-e2ee:tinfoil",
+        "expectedHardwareAttested": true,
+        "expectedVerificationLevel": "hardware-attested-tee",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "timestampBucket": "2026-11-30T17:50:00Z",
+          "privacy": {
+            "tier": "attested-e2ee:tinfoil",
+            "configRepo": "untethered-router/zdr-config",
+            "releaseDigest": "4545454545454545454545454545454545454545454545454545454545454545",
+            "quoteSha256": "5555555555555555555555555555555555555555555555555555555555555555",
+            "tlsPeerKeySha256": "6666666666666666666666666666666666666666666666666666666666666666"
+          },
+          "registry": {
+            "network": "mainnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "4b7666c31f88464c0e8906fd73fcc0d430b284b50417b02ca7e8dbf935678df4",
+            "evidenceHash": "7777777777777777777777777777777777777777777777777777777777777777",
+            "certifications": [
+              {
+                "label": "zdr-canary",
+                "expiresAt": 1827532800,
+                "evidenceHash": "8888888888888888888888888888888888888888888888888888888888888888"
+              },
+              {
+                "label": "tee-snp",
+                "expiresAt": 1827532800,
+                "evidenceHash": "9999999999999999999999999999999999999999999999999999999999999999"
+              }
+            ]
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0,
+            "zdrCanaryImageDigest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          },
+          "payment": {
+            "mode": "direct-channel",
+            "costUnits": "18446744073709551615",
+            "contentSentToBilling": false
+          }
+        }
+      }
+    ],
+    "invalid": [
+      {
+        "name": "unknown-top-level-field",
+        "reason": "unknown-field",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "extraField": true,
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "hosted-credit",
+            "costUnits": "200",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "cross-tier-zde-with-pcr0",
+        "reason": "unknown-field",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727",
+            "pcr0": "171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "hosted-credit",
+            "costUnits": "200",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "wrong-schema-version",
+        "reason": "invalid-schema",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v2",
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "hosted-credit",
+            "costUnits": "200",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "explicit-null-timestamp-bucket",
+        "reason": "null-optional",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "timestampBucket": null,
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "hosted-credit",
+            "costUnits": "200",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "explicit-null-zde-tls-peer-key",
+        "reason": "null-optional",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727",
+            "tlsPeerKeySha256": null
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "hosted-credit",
+            "costUnits": "200",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "explicit-null-zdr-canary-image-digest",
+        "reason": "null-optional",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0,
+            "zdrCanaryImageDigest": null
+          },
+          "payment": {
+            "mode": "hosted-credit",
+            "costUnits": "200",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "r1-forbidden-top-level-prompt",
+        "reason": "r1-forbidden-key",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "prompt": "secret user prompt",
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "hosted-credit",
+            "costUnits": "200",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "r1-forbidden-nested-user-id-snake-case",
+        "reason": "r1-forbidden-key",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "user_id": "user-123",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "hosted-credit",
+            "costUnits": "200",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "r1-forbidden-nested-email",
+        "reason": "r1-forbidden-key",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727",
+            "email": "alice@example.com"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "hosted-credit",
+            "costUnits": "200",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "r1-forbidden-nested-ring-wallet",
+        "reason": "r1-forbidden-key",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "ephemeral-rings-channel",
+            "costUnits": "200",
+            "contentSentToBilling": false,
+            "ringWallet": "11111111111111111111111111111111"
+          }
+        }
+      },
+      {
+        "name": "r1-forbidden-nested-channel-address",
+        "reason": "r1-forbidden-key",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "direct-channel",
+            "costUnits": "200",
+            "contentSentToBilling": false,
+            "channelAddress": "11111111111111111111111111111111"
+          }
+        }
+      },
+      {
+        "name": "r1-forbidden-nested-token",
+        "reason": "r1-forbidden-key",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0,
+            "token": "bearer-secret"
+          },
+          "payment": {
+            "mode": "hosted-credit",
+            "costUnits": "200",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "r1-forbidden-nested-api-key-id",
+        "reason": "r1-forbidden-key",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "hosted-credit",
+            "costUnits": "200",
+            "contentSentToBilling": false,
+            "apiKeyId": "key-123"
+          }
+        }
+      },
+      {
+        "name": "r1-forbidden-nested-ip-address-and-signature",
+        "reason": "r1-forbidden-key",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727",
+            "ipAddress": "127.0.0.1"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "hosted-credit",
+            "costUnits": "200",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "r2-forbidden-term-solana-in-network",
+        "reason": "r2-forbidden-term",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727"
+          },
+          "registry": {
+            "network": "solana-devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "hosted-credit",
+            "costUnits": "200",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "r2-forbidden-term-on-chain-in-config-repo",
+        "reason": "r2-forbidden-term",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "privacy": {
+            "tier": "attested-e2ee:tinfoil",
+            "configRepo": "untethered-router/On-Chain-Config",
+            "releaseDigest": "4545454545454545454545454545454545454545454545454545454545454545",
+            "quoteSha256": "5555555555555555555555555555555555555555555555555555555555555555",
+            "tlsPeerKeySha256": "6666666666666666666666666666666666666666666666666666666666666666"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "4b7666c31f88464c0e8906fd73fcc0d430b284b50417b02ca7e8dbf935678df4",
+            "evidenceHash": "7777777777777777777777777777777777777777777777777777777777777777",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "direct-channel",
+            "costUnits": "200",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "r2-forbidden-term-on-space-chain-in-key",
+        "reason": "r2-forbidden-term",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "on chainMeta": "abc",
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "hosted-credit",
+            "costUnits": "200",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "bad-timestamp-non-5m-minute",
+        "reason": "invalid-timestamp-bucket",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "timestampBucket": "2026-11-30T17:47:00Z",
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "hosted-credit",
+            "costUnits": "200",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "bad-timestamp-non-zero-seconds",
+        "reason": "invalid-timestamp-bucket",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "timestampBucket": "2026-11-30T17:45:12Z",
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "hosted-credit",
+            "costUnits": "200",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "bad-timestamp-invalid-calendar-date",
+        "reason": "invalid-timestamp-bucket",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "timestampBucket": "2026-02-31T12:00:00Z",
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "hosted-credit",
+            "costUnits": "200",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "retention-prompt-stored-true",
+        "reason": "invalid-retention",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": true,
+            "responseStored": false,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "hosted-credit",
+            "costUnits": "200",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "retention-response-stored-true",
+        "reason": "invalid-retention",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": true,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "hosted-credit",
+            "costUnits": "200",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "retention-cache-retained-tokens-nonzero",
+        "reason": "invalid-retention",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 1
+          },
+          "payment": {
+            "mode": "hosted-credit",
+            "costUnits": "200",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "payment-content-sent-to-billing-true",
+        "reason": "invalid-payment",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "hosted-credit",
+            "costUnits": "200",
+            "contentSentToBilling": true
+          }
+        }
+      },
+      {
+        "name": "payment-invalid-mode",
+        "reason": "invalid-payment",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "invoice-later",
+            "costUnits": "200",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "payment-cost-units-leading-zero",
+        "reason": "invalid-payment",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "hosted-credit",
+            "costUnits": "0100",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "payment-cost-units-non-decimal",
+        "reason": "invalid-payment",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "hosted-credit",
+            "costUnits": "12.50",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "all-zero-policy-hash",
+        "reason": "invalid-digest",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "0000000000000000000000000000000000000000000000000000000000000000"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "hosted-credit",
+            "costUnits": "200",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "all-zero-zdr-canary-image-digest",
+        "reason": "invalid-digest",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0,
+            "zdrCanaryImageDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+          },
+          "payment": {
+            "mode": "hosted-credit",
+            "costUnits": "200",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "nitro-wrong-length-pcr0-64-instead-of-96",
+        "reason": "invalid-digest",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "privacy": {
+            "tier": "attested-e2ee:nitro",
+            "pcr0": "1717171717171717171717171717171717171717171717171717171717171717",
+            "pcr3": "181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818",
+            "quoteSha256": "1111111111111111111111111111111111111111111111111111111111111111",
+            "tlsPeerKeySha256": "2222222222222222222222222222222222222222222222222222222222222222"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "11111111111111111111111111111111",
+            "manifestHash": "ff5567781b751c455e31195889474f080fba183ff44281931e57c70debe8177e",
+            "evidenceHash": "3333333333333333333333333333333333333333333333333333333333333333",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "ephemeral-rings-channel",
+            "costUnits": "10",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "nitro-missing-tls-peer-key-sha256",
+        "reason": "missing-required-field",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "privacy": {
+            "tier": "attested-e2ee:nitro",
+            "pcr0": "171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717171717",
+            "pcr3": "181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818181818",
+            "quoteSha256": "1111111111111111111111111111111111111111111111111111111111111111"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "11111111111111111111111111111111",
+            "manifestHash": "ff5567781b751c455e31195889474f080fba183ff44281931e57c70debe8177e",
+            "evidenceHash": "3333333333333333333333333333333333333333333333333333333333333333",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "ephemeral-rings-channel",
+            "costUnits": "10",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "tinfoil-invalid-config-repo",
+        "reason": "invalid-config-repo",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "privacy": {
+            "tier": "attested-e2ee:tinfoil",
+            "configRepo": "untethered-router/..",
+            "releaseDigest": "4545454545454545454545454545454545454545454545454545454545454545",
+            "quoteSha256": "5555555555555555555555555555555555555555555555555555555555555555",
+            "tlsPeerKeySha256": "6666666666666666666666666666666666666666666666666666666666666666"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "4b7666c31f88464c0e8906fd73fcc0d430b284b50417b02ca7e8dbf935678df4",
+            "evidenceHash": "7777777777777777777777777777777777777777777777777777777777777777",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "direct-channel",
+            "costUnits": "200",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "certification-invalid-label",
+        "reason": "invalid-label",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "certifications": [
+              {
+                "label": "ZDR--Canary",
+                "expiresAt": 1796000000,
+                "evidenceHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+              }
+            ]
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "hosted-credit",
+            "costUnits": "200",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "certification-expires-at-zero",
+        "reason": "invalid-expiry",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "certifications": [
+              {
+                "label": "zdrcanary",
+                "expiresAt": 0,
+                "evidenceHash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+              }
+            ]
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "hosted-credit",
+            "costUnits": "200",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "invalid-base58-program",
+        "reason": "invalid-identifier",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "00000000000000000000000000000000",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "hosted-credit",
+            "costUnits": "200",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "invalid-base58-provider",
+        "reason": "invalid-identifier",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727"
+          },
+          "registry": {
+            "network": "devnet",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "not-a-valid-base58-key",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "hosted-credit",
+            "costUnits": "200",
+            "contentSentToBilling": false
+          }
+        }
+      },
+      {
+        "name": "invalid-registry-network",
+        "reason": "invalid-network",
+        "receipt": {
+          "schema": "untethered.trust-receipt.v1",
+          "privacy": {
+            "tier": "zde",
+            "policyHash": "212e0e5fedc888ed7d18144aeb1af6ea7fe74ac6d36475515c2403a126f09727"
+          },
+          "registry": {
+            "network": "dev net!",
+            "program": "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "manifestHash": "3173121d5d5fe351a750718f31874b57c3e11289abd41fc0eea8bf201204b7a8",
+            "evidenceHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "certifications": []
+          },
+          "retention": {
+            "promptStored": false,
+            "responseStored": false,
+            "cacheRetainedTokens": 0
+          },
+          "payment": {
+            "mode": "hosted-credit",
+            "costUnits": "200",
+            "contentSentToBilling": false
+          }
+        }
+      }
+    ]
+  }
+}

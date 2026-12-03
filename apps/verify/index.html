@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline';" />
+  <title>Verify a Receipt · Middle Protocol</title>
+  <style>
+    :root { color-scheme: dark; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: #0a0b0d; color: #eceef2; line-height: 1.5; }
+    main { max-width: 760px; margin: 48px auto; padding: 0 20px; }
+    h1 { font-size: 1.6rem; margin-bottom: 0.4rem; }
+    p.sub { color: #9aa3b2; margin-top: 0; }
+    textarea { width: 100%; min-height: 220px; background: #12141a; color: #e6ebf5; border: 1px solid #262b36; border-radius: 8px; padding: 12px; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 13px; box-sizing: border-box; }
+    .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 14px 0; }
+    button { background: #eceef2; color: #0a0b0d; border: 0; border-radius: 6px; padding: 8px 16px; font-weight: 600; cursor: pointer; }
+    .card { background: #12141a; border: 1px solid #262b36; border-radius: 8px; padding: 16px; margin-top: 16px; }
+    .ok { color: #4ade80; }
+    .err { color: #f87171; }
+    code { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Middle Receipt Verifier</h1>
+    <p class="sub">100% client-side, zero cookies, zero network requests (CSP <code>default-src 'none'</code>). Paste a <code>TrustReceipt v1</code> JSON and optionally drop a policy file or TEE quote to verify its SHA-256 commitment locally.</p>
+    <textarea id="receipt" placeholder='Paste TrustReceipt v1 JSON here...'></textarea>
+    <div class="row">
+      <button id="verifyBtn" type="button">Verify Receipt</button>
+      <label>Compare file SHA-256: <input id="artifact" type="file" /></label>
+    </div>
+    <div id="output" class="card" hidden></div>
+  </main>
+  <script type="module">
+    import { matchArtifactDigest, sha256Hex, verifyTrustReceiptV1 } from "./verify.mjs";
+    const receiptEl = document.getElementById("receipt");
+    const artifactEl = document.getElementById("artifact");
+    const outputEl = document.getElementById("output");
+    function addList(items, cls) {
+      const ul = document.createElement("ul");
+      if (cls) ul.className = cls;
+      for (const item of items) {
+        const li = document.createElement("li");
+        li.textContent = item;
+        ul.appendChild(li);
+      }
+      outputEl.appendChild(ul);
+    }
+    async function run() {
+      outputEl.replaceChildren();
+      const result = verifyTrustReceiptV1(receiptEl.value.trim());
+      const heading = document.createElement("p");
+      heading.className = result.ok ? "ok" : "err";
+      const strong = document.createElement("strong");
+      strong.textContent = result.ok ? "Valid anonymous TrustReceipt v1" : "Verification failed";
+      heading.appendChild(strong);
+      outputEl.appendChild(heading);
+      if (result.checks.length) addList(result.checks, "");
+      if (result.errors.length) addList(result.errors, "err");
+      const file = artifactEl.files?.[0];
+      if (file) {
+        const digest = await sha256Hex(await file.arrayBuffer());
+        const matches = result.receipt ? matchArtifactDigest(result.receipt, digest) : [];
+        const p1 = document.createElement("p");
+        p1.textContent = "File SHA-256: ";
+        const code1 = document.createElement("code");
+        code1.textContent = digest;
+        p1.appendChild(code1);
+        outputEl.appendChild(p1);
+        const p2 = document.createElement("p");
+        p2.className = matches.length ? "ok" : "err";
+        p2.textContent = matches.length
+          ? `Matched commitment(s): ${matches.join(", ")}`
+          : "File digest does not match any commitment in this receipt.";
+        outputEl.appendChild(p2);
+      }
+      outputEl.hidden = false;
+    }
+    document.getElementById("verifyBtn").addEventListener("click", run);
+    artifactEl.addEventListener("change", run);
+  </script>
+</body>
+</html>
