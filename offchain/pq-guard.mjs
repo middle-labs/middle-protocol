@@ -35,7 +35,7 @@ export const ACTIONS = Object.freeze({
   SET_PAUSED: 11,
 });
 
-const PREFIX_ACT = Buffer.from("PQG_ACT_V1\0", "ascii");
+const PREFIX_ACT = Buffer.from("PQG_ACT_V2\0", "ascii");
 const PREFIX_SK = Buffer.from("PQG_SK\0", "ascii");
 const PREFIX_CH = Buffer.from("PQG_CH\0", "ascii");
 const PREFIX_LF = Buffer.from("PQG_LF\0", "ascii");
@@ -97,17 +97,20 @@ export function wotsDigits(msgHash) {
 }
 
 /**
- * Computes the canonical domain-separated governance action hash.
+ * Computes the canonical domain-separated governance action hash bound to cluster genesis hash.
+ * @param {Buffer} chainGenesis 32-byte Solana cluster genesis hash
  * @param {Buffer} programId 32-byte Solana program ID
  * @param {number} actionKind ACTIONS.* discriminator (u8)
  * @param {bigint|number} actionNonce monotonic PqGuard.action_nonce (u64)
  * @param {Buffer[]} payloadParts serialized action parameter slices
  * @returns {Buffer} 32-byte SHA-256 digest
  */
-export function pqActionHash(programId, actionKind, actionNonce, payloadParts = []) {
+export function pqActionHash(chainGenesis, programId, actionKind, actionNonce, payloadParts = []) {
+  assertBytes(chainGenesis, 32, "chainGenesis");
   assertBytes(programId, 32, "programId");
   const header = Buffer.concat([
     PREFIX_ACT,
+    chainGenesis,
     programId,
     Buffer.from([actionKind & 0xff]),
     u64le(actionNonce),

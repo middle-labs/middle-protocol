@@ -80,3 +80,102 @@ fn emergency_roles_stop_new_exposure_while_fee_changes_are_delayed() {
     assert_eq!(market.balance(market.provider_tokens), 1_925);
     assert_eq!(market.balance(market.fee_vault), 75);
 }
+
+#[test]
+fn cross_cluster_replay_is_rejected_by_chain_genesis_and_migration_is_write_once() {
+    use inference_marketplace::{instruction, MarketplaceError};
+
+    let genesis_a = [0xAAu8; 32];
+    let genesis_b = [0xBBu8; 32];
+
+    // Two independent clusters with the EXACT same program ID, buyer, sequence 0, channel PDA, and channel_id.
+    let mut cluster_a = Market::with_fee_and_genesis(250, genesis_a);
+    let mut cluster_b = Market::with_fee_and_genesis(250, genesis_b);
+    assert_eq!(cluster_a.channel(0), cluster_b.channel(0));
+    assert_eq!(cluster_a.buyer.pubkey(), cluster_b.buyer.pubkey());
+
+    cluster_a.attest(500);
+    cluster_b.attest(500);
+    cluster_a.open(0, 500, 250).unwrap();
+    cluster_b.open(0, 500, 250).unwrap();
+
+    // Sign ONE voucher for Cluster A and settle on A.
+    let proof_a = proof_for_genesis(&cluster_a.buyer, &genesis_a, cluster_a.channel(0), 399);
+    let settle_a = cluster_a.settle_ix(0, 399);
+    send(
+        &mut cluster_a.svm,
+        &cluster_a.provider,
+        &[],
+        &[proof_a.clone(), settle_a],
+    )
+    .unwrap();
+    assert_eq!(cluster_a.balance(cluster_a.provider_tokens), 390);
+    assert_eq!(cluster_a.balance(cluster_a.vault(0)), 601);
+
+    // Replaying the exact same proof bytes on Cluster B MUST fail closed with InvalidVoucher.
+    let settle_b = cluster_b.settle_ix(0, 399);
+    fails_with(
+        send(
+            &mut cluster_b.svm,
+            &cluster_b.provider,
+            &[],
+            &[proof_a, settle_b],
+        ),
+        1,
+        MarketplaceError::InvalidVoucher,
+    );
+    assert_eq!(cluster_b.balance(cluster_b.provider_tokens), 0);
+    assert_eq!(cluster_b.balance(cluster_b.vault(0)), 1_000);
+
+    // Calling set_chain_genesis on an already-pinned cluster MUST fail (immutable once set).
+    let overwrite_ix = ix(
+        instruction::SetChainGenesis {
+            chain_genesis: genesis_b,
+        },
+        vec![
+            write(cluster_a.config),
+            write(cluster_a.governance),
+            signer(cluster_a.admin_vault, false),
+            read(INSTRUCTIONS),
+        ],
+    );
+    fails_with(
+        cluster_a.send_as(Role::Admin, &[overwrite_ix]),
+        0,
+        MarketplaceError::InvalidValue,
+    );
+
+    // Simulate an upgraded legacy deployment with zeroed GovernanceQueue.chain_genesis:
+    // settlement MUST fail closed until admin sets chain_genesis once via CPI.
+    let zero_offset = 8 + 1 + 32 + 8 + 8 + 32 + 8; // offset of chain_genesis in GovernanceQueue
+    cluster_b.poke(cluster_b.governance, zero_offset, &[0u8; 32]);
+    let zero_proof = proof_for_genesis(&cluster_b.buyer, &[0u8; 32], cluster_b.channel(0), 399);
+    let settle_b_zero = cluster_b.settle_ix(0, 399);
+    fails_with(
+        send(
+            &mut cluster_b.svm,
+            &cluster_b.provider,
+            &[],
+            &[zero_proof, settle_b_zero],
+        ),
+        1,
+        MarketplaceError::InvalidVoucher,
+    );
+
+    // Admin sets chain_genesis once via CPI -> succeeds and unlocks V2 settlement on Cluster B.
+    let migrate_ix = ix(
+        instruction::SetChainGenesis {
+            chain_genesis: genesis_b,
+        },
+        vec![
+            write(cluster_b.config),
+            write(cluster_b.governance),
+            signer(cluster_b.admin_vault, false),
+            read(INSTRUCTIONS),
+        ],
+    );
+    cluster_b.send_as(Role::Admin, &[migrate_ix]).unwrap();
+    assert_eq!(cluster_b.governance_state().chain_genesis, genesis_b);
+    cluster_b.settle(0, 399).unwrap();
+    assert_eq!(cluster_b.balance(cluster_b.provider_tokens), 390);
+}

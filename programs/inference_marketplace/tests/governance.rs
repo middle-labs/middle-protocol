@@ -81,7 +81,8 @@ fn initialize_creates_versioned_config_governance_queue_and_fee_vault() {
     assert_eq!(gov.admin_expires_at, 0);
     assert_eq!(gov.pending_treasury, Address::default());
     assert_eq!(gov.treasury_activates_at, 0);
-    assert_eq!(gov._reserved, [0; 64]);
+    assert_eq!(gov.chain_genesis, CHAIN_GENESIS);
+    assert_eq!(gov._reserved, [0; 32]);
 
     assert_eq!(market.fee_vault, fee_vault_address(&market.mint));
     let account = market

@@ -57,9 +57,9 @@ export async function authorize(program, network, manifest, store, value) {
   }
   const channel = address(value.channel);
   const { cumulative, signature } = readVoucher(value.voucher);
-  const [config, record, state] = await fetchPaidContext(program, channel, manifest);
+  const [config, record, state] = await fetchPaidContext(program, channel, manifest, network);
   checkChannel(config, record, state, manifest, unixNow());
-  if (cumulative > state.deposit || !await verifyVoucher(program.address, channel, state, cumulative, signature)) {
+  if (cumulative > state.deposit || !await verifyVoucher(network, program.address, channel, state, cumulative, signature)) {
     return false;
   }
   return store.accept(network, program.address, channel, value.voucher, state.settled, units(manifest.priceUnits));

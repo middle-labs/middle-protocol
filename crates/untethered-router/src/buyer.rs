@@ -71,6 +71,7 @@ pub trait BuyerWallet: Send + Sync {
 
 pub struct KeypairWallet {
     secret: [u8; 32],
+    chain_genesis: [u8; 32],
     program_id: [u8; 32],
     channel_id_key: [u8; 32],
     incarnation: [u8; 32],
@@ -86,15 +87,22 @@ impl Drop for KeypairWallet {
 }
 
 impl KeypairWallet {
+    #[allow(clippy::too_many_arguments)]
     pub fn from_keypair_file(
         path: &str,
         expected_buyer: &[u8; 32],
+        chain_genesis: [u8; 32],
         program_id: [u8; 32],
         channel_id_key: [u8; 32],
         incarnation: [u8; 32],
         settled: u64,
         deposit: u64,
     ) -> Result<Self, ChainError> {
+        if chain_genesis == [0u8; 32] {
+            return Err(ChainError::Invalid(
+                "Chain genesis hash must be non-zero".into(),
+            ));
+        }
         let meta = std::fs::metadata(path)
             .map_err(|_| ChainError::Invalid("Failed to inspect buyer keypair".into()))?;
         if !meta.is_file() || meta.len() > 4096 {
@@ -141,6 +149,7 @@ impl KeypairWallet {
         ) {
             (Some(key_path), Some(salt_hex)) => {
                 let signer = crate::pq_voucher::PqVoucherSigner::from_pem_file_and_salt_hex(
+                    chain_genesis,
                     key_path.trim(),
                     salt_hex.trim(),
                 )
@@ -163,6 +172,7 @@ impl KeypairWallet {
         };
         Ok(Self {
             secret,
+            chain_genesis,
             program_id,
             channel_id_key,
             incarnation,
@@ -197,6 +207,7 @@ impl BuyerWallet for KeypairWallet {
             return Err("Voucher exceeds channel funds".into());
         }
         let msg = encode_voucher_message(
+            &self.chain_genesis,
             &self.program_id,
             &self.channel_id_key,
             &self.incarnation,
@@ -229,6 +240,7 @@ impl BuyerWallet for KeypairWallet {
             return Ok(None);
         };
         let msg = encode_voucher_message(
+            &self.chain_genesis,
             &self.program_id,
             &self.channel_id_key,
             &self.incarnation,
@@ -1620,11 +1632,20 @@ pub async fn load_buyer_session(opts: BuyerBootstrapOptions) -> Result<Arc<Route
     let program_addr = read_program_id_from_idl(&opts.idl_path).map_err(|e| e.to_string())?;
     let rpc = SolanaRpcClient::new(&opts.rpc_url, &program_addr).map_err(|e| e.to_string())?;
     let network = rpc.get_genesis_hash().await.map_err(|e| e.to_string())?;
+    let chain_genesis = parse_solana_address(&network).map_err(|e| e.to_string())?;
+    if chain_genesis == [0u8; 32] {
+        return Err("RPC returned zero genesis hash".into());
+    }
     let channel_bytes = parse_solana_address(&opts.channel).map_err(|e| e.to_string())?;
-    let (config, record, state) = rpc
+    let (config, governance, record, state) = rpc
         .fetch_paid_context(&opts.channel, &manifest)
         .await
         .map_err(|e| e.to_string())?;
+    if governance.chain_genesis == [0u8; 32] || governance.chain_genesis != chain_genesis {
+        return Err(
+            "On-chain GovernanceQueue.chain_genesis does not match cluster genesis hash".into(),
+        );
+    }
     check_channel(&config, &record, &state, &manifest, unix_now_secs())
         .map_err(|e| e.to_string())?;
     let provider_evidence_hash = hex::encode(record.evidence_hash);
@@ -1632,6 +1653,7 @@ pub async fn load_buyer_session(opts: BuyerBootstrapOptions) -> Result<Arc<Route
     let wallet = KeypairWallet::from_keypair_file(
         &opts.keypair_path,
         &state.buyer,
+        chain_genesis,
         *rpc.program_id(),
         channel_bytes,
         state.channel_id,

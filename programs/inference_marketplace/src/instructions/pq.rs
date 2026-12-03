@@ -10,7 +10,7 @@ use crate::{
         pq_action_hash, verify_wots_merkle_proof, ACTION_ROTATE_PQ_ROOT, PQ_APPROVAL_TTL_SECONDS,
         PQ_BITMAP_BYTES, PQ_GUARD_VERSION, PQ_MAX_CHUNK_BYTES, PQ_PROOF_HEADER_LEN, PQ_PROOF_MAGIC,
     },
-    state::{Config, PqGuard},
+    state::{Config, GovernanceQueue, PqGuard},
     MarketplaceError, ID,
 };
 
@@ -56,7 +56,12 @@ pub(crate) fn consume_pq_approval_if_enabled(
     };
 
     let now = Clock::get()?.unix_timestamp;
+    require!(
+        guard.chain_genesis != [0u8; 32],
+        MarketplaceError::PqApprovalRequired
+    );
     let expected_hash = pq_action_hash(
+        &guard.chain_genesis,
         ID.as_array(),
         action_kind,
         guard.action_nonce,
@@ -106,6 +111,8 @@ pub(crate) fn init_pq_guard(
     );
     require!(merkle_root != [0u8; 32], MarketplaceError::InvalidValue);
     require!(pub_seed != [0u8; 32], MarketplaceError::InvalidValue);
+    let chain_genesis = ctx.accounts.governance.chain_genesis;
+    require!(chain_genesis != [0u8; 32], MarketplaceError::InvalidValue);
 
     let guard = &mut ctx.accounts.pq_guard;
     guard.version = PQ_GUARD_VERSION;
@@ -118,7 +125,7 @@ pub(crate) fn init_pq_guard(
     guard.used_bitmap = [0u8; PQ_BITMAP_BYTES];
     guard.approved_action_hash = [0u8; 32];
     guard.approved_expires_at = 0;
-    guard._reserved = [0u8; 32];
+    guard.chain_genesis = chain_genesis;
 
     config.pq_guard_enabled = true;
 
@@ -339,8 +346,13 @@ pub(crate) fn rotate_pq_root(
 
     let guard = &mut ctx.accounts.pq_guard;
     let now = Clock::get()?.unix_timestamp;
+    require!(
+        guard.chain_genesis != [0u8; 32],
+        MarketplaceError::PqApprovalRequired
+    );
     let height_b = [new_tree_height];
     let expected = pq_action_hash(
+        &guard.chain_genesis,
         ID.as_array(),
         ACTION_ROTATE_PQ_ROOT,
         guard.action_nonce,
@@ -390,6 +402,8 @@ pub(crate) fn rotate_pq_root(
 pub struct InitPqGuard {
     #[account(mut, seeds = [b"config"], bump)]
     pub config: BorshAccount<Config>,
+    #[account(seeds = [b"governance"], bump)]
+    pub governance: BorshAccount<GovernanceQueue>,
     #[account(init, payer = payer, space = 8 + PqGuard::INIT_SPACE, seeds = [b"pq_guard"], bump)]
     pub pq_guard: BorshAccount<PqGuard>,
     pub authority: Signer,

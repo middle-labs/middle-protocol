@@ -13,9 +13,9 @@ mod voucher_format;
 
 pub use errors::MarketplaceError;
 pub use events::{
-    AdminChanged, AdminProposed, ChannelSettled, CircuitBreakerChanged, ConfigInitialized,
-    CuratorChanged, FeeScheduled, FeesWithdrawn, GuardianChanged, LabelCleared, LabelDefined,
-    LabelGranted, PausedChanged, PqActionApproved, PqGuardInitialized, PqRootRotated,
+    AdminChanged, AdminProposed, ChainGenesisSet, ChannelSettled, CircuitBreakerChanged,
+    ConfigInitialized, CuratorChanged, FeeScheduled, FeesWithdrawn, GuardianChanged, LabelCleared,
+    LabelDefined, LabelGranted, PausedChanged, PqActionApproved, PqGuardInitialized, PqRootRotated,
     ProviderBanChanged, ProviderInfoSet, TreasuryChanged, TreasuryProposed, VerifierChanged,
 };
 pub use instructions::*;
@@ -41,8 +41,24 @@ pub mod inference_marketplace {
         guardian: Address,
         verifier: Address,
         fee_bps: u16,
+        chain_genesis: [u8; 32],
     ) -> Result<()> {
-        instructions::governance::initialize(ctx, admin, treasury, guardian, verifier, fee_bps)
+        instructions::governance::initialize(
+            ctx,
+            admin,
+            treasury,
+            guardian,
+            verifier,
+            fee_bps,
+            chain_genesis,
+        )
+    }
+
+    pub fn set_chain_genesis(
+        ctx: &mut Context<ManageProposal>,
+        chain_genesis: [u8; 32],
+    ) -> Result<()> {
+        instructions::governance::set_chain_genesis(ctx, chain_genesis)
     }
 
     pub fn set_paused(ctx: &mut Context<Manage>, paused: bool) -> Result<()> {

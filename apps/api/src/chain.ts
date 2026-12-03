@@ -25,10 +25,10 @@ type LegacyManifest = RouteManifest & { hash: Buffer; admissionHash?: Buffer };
 const { fetchPaidContext, checkChannel, voucherMessage, verifyVoucher, parseLabelPolicy, fetchTrust, checkLabels } = await import(new URL(
   "../../../offchain/marketplace.mjs", import.meta.url,
 ).href) as {
-  fetchPaidContext(program: Program, channel: string, manifest: LegacyManifest): Promise<[unknown, { evidenceHash: Uint8Array | readonly number[] }, Channel]>;
+  fetchPaidContext(program: Program, channel: string, manifest: LegacyManifest, expectedChainGenesis?: string): Promise<[unknown, { evidenceHash: Uint8Array | readonly number[] }, Channel, unknown]>;
   checkChannel(config: unknown, record: unknown, state: Channel, manifest: LegacyManifest, now: bigint): void;
-  voucherMessage(program: string, channel: string, incarnation: Uint8Array, cumulative: bigint): Uint8Array;
-  verifyVoucher(program: string, channel: string, state: Channel, cumulative: bigint, signature: Buffer): Promise<boolean>;
+  voucherMessage(chainGenesis: string, program: string, channel: string, incarnation: Uint8Array, cumulative: bigint): Uint8Array;
+  verifyVoucher(chainGenesis: string, program: string, channel: string, state: Channel, cumulative: bigint, signature: Buffer): Promise<boolean>;
   parseLabelPolicy(text: string): readonly string[];
   fetchTrust(program: Program, provider: string): Promise<{ labels: readonly TrustGrant[] }>;
   checkLabels(labels: readonly { name: string }[], required: readonly string[], now: number): { ok: true } | { ok: false; unmet: readonly { label: string; reason: string }[] };
@@ -183,7 +183,7 @@ export function createSolanaPayments(options: ChainOptions & { database: string 
       if (intent.network !== network || intent.program !== program.address || intent.manifestHash !== manifest.hash.toString("hex") ||
           intent.expiresAt <= Date.now()) return yield* Effect.fail(new PaymentRefused());
       const channel = address(intent.channel);
-      const [config, record, state] = yield* Effect.promise(() => fetchPaidContext(program, channel, manifest));
+      const [config, record, state] = yield* Effect.promise(() => fetchPaidContext(program, channel, manifest, network));
       checkChannel(config, record, state, manifest, BigInt(Math.floor(Date.now() / 1000)));
       const buyerKey = yield* Effect.promise(() => getPublicKeyFromAddress(address(state.buyer)));
       const valid = yield* Effect.promise(() => crypto.subtle.verify("Ed25519", buyerKey,
@@ -206,7 +206,7 @@ export function createSolanaPayments(options: ChainOptions & { database: string 
             paid: journal(channel, state.settled), deposit: state.deposit,
           });
           if (!verdict.ok) return yield* Effect.fail(new PaymentRefused(verdict.recorded));
-          if (!(yield* Effect.promise(() => verifyVoucher(program.address, channel, state, cumulative, Buffer.from(voucher.signature, "base64"))))) {
+          if (!(yield* Effect.promise(() => verifyVoucher(network, program.address, channel, state, cumulative, Buffer.from(voucher.signature, "base64"))))) {
             return yield* Effect.fail(new PaymentRefused());
           }
           if (!store.accept(network, program.address, channel, voucher, state.settled, amount)) {
@@ -228,7 +228,7 @@ export function loadBuyer(options: ChainOptions & {
   return Effect.gen(function* () {
     const { program, network, manifest } = yield* connect(options);
     const channel = address(options.channel);
-    const [config, record, state] = yield* Effect.tryPromise({ try: () => fetchPaidContext(program, channel, manifest), catch: chainError });
+    const [config, record, state] = yield* Effect.tryPromise({ try: () => fetchPaidContext(program, channel, manifest, network), catch: chainError });
     checkChannel(config, record, state, manifest, BigInt(Math.floor(Date.now() / 1000)));
     const providerEvidenceHash = Buffer.from(record.evidenceHash).toString("hex");
     const values: unknown = JSON.parse(yield* Effect.tryPromise({ try: () => readFile(options.keypair, "utf8"), catch: chainError }));
@@ -269,7 +269,7 @@ export function loadBuyer(options: ChainOptions & {
       signIntent: (message) => signBytes(signer.keyPair.privateKey, message),
       signVoucher(cumulative) {
         if (cumulative <= state.settled || cumulative > state.deposit) throw new Error("Voucher exceeds channel funds");
-        return signBytes(signer.keyPair.privateKey, voucherMessage(program.address, channel, state.channelId, cumulative));
+        return signBytes(signer.keyPair.privateKey, voucherMessage(network, program.address, channel, state.channelId, cumulative));
       },
     };
     return {

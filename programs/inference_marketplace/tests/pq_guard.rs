@@ -1,7 +1,10 @@
 mod common;
 
 use anchor_lang::{hash::sha256, prelude::Address, AccountDeserialize};
-use common::{fails_with, ix, pda, read, send, signer, write, Market, Role, INSTRUCTIONS, SYSTEM};
+use common::{
+    fails_with, ix, pda, read, send, signer, write, Market, Role, CHAIN_GENESIS, INSTRUCTIONS,
+    SYSTEM,
+};
 use inference_marketplace::{
     instruction,
     pq_guard::{
@@ -161,6 +164,7 @@ fn init_pq_guard_ix(
         },
         vec![
             write(market.config),
+            read(market.governance),
             write(pq_guard_addr()),
             signer(market.admin_vault, false),
             signer(market.deployer.pubkey(), true),
@@ -276,7 +280,13 @@ fn pq_guard_full_lifecycle_height_8_chunked_upload_cu_and_rent_refund() {
         .get_account(&market.deployer.pubkey())
         .unwrap()
         .lamports;
-    let action_hash = pq_action_hash(ID.as_array(), ACTION_SET_FEE, 1, &[&300u16.to_le_bytes()]);
+    let action_hash = pq_action_hash(
+        &CHAIN_GENESIS,
+        ID.as_array(),
+        ACTION_SET_FEE,
+        1,
+        &[&300u16.to_le_bytes()],
+    );
     let proof = sign_action(&master_seed, &pub_seed, &tree, 0, &action_hash);
     assert_eq!(proof.len(), expected_proof_len(height).unwrap() as usize);
 
@@ -347,7 +357,13 @@ fn pq_guard_rejects_leaf_replay_tampered_proof_wrong_action_and_expiry() {
     market.send_as(Role::Admin, &[init]).unwrap();
 
     // Spend leaf 0 on `set_fee(200)`.
-    let h0 = pq_action_hash(ID.as_array(), ACTION_SET_FEE, 1, &[&200u16.to_le_bytes()]);
+    let h0 = pq_action_hash(
+        &CHAIN_GENESIS,
+        ID.as_array(),
+        ACTION_SET_FEE,
+        1,
+        &[&200u16.to_le_bytes()],
+    );
     let p0 = sign_action(&master_seed, &pub_seed, &tree, 0, &h0);
     upload_and_verify_proof(&mut market, h0, 0, &p0);
     let exec0 = with_pq_guard_account(market.set_fee_ix(market.admin_vault, 200));
@@ -375,7 +391,13 @@ fn pq_guard_rejects_leaf_replay_tampered_proof_wrong_action_and_expiry() {
     );
 
     // 2. 1-bit tampered proof on leaf 1 is rejected by `verify_pq_action`.
-    let h1 = pq_action_hash(ID.as_array(), ACTION_SET_FEE, 2, &[&400u16.to_le_bytes()]);
+    let h1 = pq_action_hash(
+        &CHAIN_GENESIS,
+        ID.as_array(),
+        ACTION_SET_FEE,
+        2,
+        &[&400u16.to_le_bytes()],
+    );
     let mut bad_p1 = sign_action(&master_seed, &pub_seed, &tree, 1, &h1);
     bad_p1[333] ^= 0x01;
     let init_bad = ix(
@@ -505,7 +527,13 @@ fn pq_guard_preserves_guardian_emergency_fast_path_and_supports_root_rotation() 
         MarketplaceError::PqApprovalRequired,
     );
 
-    let h_unpause = pq_action_hash(ID.as_array(), ACTION_SET_PAUSED, 1, &[&[0u8]]);
+    let h_unpause = pq_action_hash(
+        &CHAIN_GENESIS,
+        ID.as_array(),
+        ACTION_SET_PAUSED,
+        1,
+        &[&[0u8]],
+    );
     let p_unpause = sign_action(&master_seed_1, &pub_seed_1, &tree_1, 0, &h_unpause);
     upload_and_verify_proof(&mut market, h_unpause, 0, &p_unpause);
     let unpause_ok = with_pq_guard_account(market.set_paused_ix(market.admin_vault, false));
@@ -541,6 +569,7 @@ fn pq_guard_preserves_guardian_emergency_fast_path_and_supports_root_rotation() 
     );
 
     let h_rot = pq_action_hash(
+        &CHAIN_GENESIS,
         ID.as_array(),
         ACTION_ROTATE_PQ_ROOT,
         2,
@@ -559,7 +588,13 @@ fn pq_guard_preserves_guardian_emergency_fast_path_and_supports_root_rotation() 
     assert_eq!(rotated.pub_seed, pub_seed_2);
     // Bitmap reset: leaf 0 of tree_2 is unused and works cleanly!
     assert_eq!(is_leaf_used(&rotated.used_bitmap, 0, height), Some(false));
-    let h_fee = pq_action_hash(ID.as_array(), ACTION_SET_FEE, 3, &[&150u16.to_le_bytes()]);
+    let h_fee = pq_action_hash(
+        &CHAIN_GENESIS,
+        ID.as_array(),
+        ACTION_SET_FEE,
+        3,
+        &[&150u16.to_le_bytes()],
+    );
     let p_fee = sign_action(&master_seed_2, &pub_seed_2, &tree_2, 0, &h_fee);
     upload_and_verify_proof(&mut market, h_fee, 0, &p_fee);
     let fee_after_rot = with_pq_guard_account(market.set_fee_ix(market.admin_vault, 150));

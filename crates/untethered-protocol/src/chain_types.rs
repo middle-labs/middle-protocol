@@ -133,7 +133,7 @@ pub struct PqGuard {
     pub used_bitmap: [u8; 128],
     pub approved_action_hash: [u8; 32],
     pub approved_expires_at: i64,
-    pub _reserved: [u8; 32],
+    pub chain_genesis: [u8; 32],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, BorshDeserialize)]
@@ -144,7 +144,8 @@ pub struct GovernanceQueue {
     pub admin_expires_at: i64,
     pub pending_treasury: [u8; 32],
     pub treasury_activates_at: i64,
-    pub _reserved: [u8; 64],
+    pub chain_genesis: [u8; 32],
+    pub _reserved: [u8; 32],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, BorshDeserialize)]

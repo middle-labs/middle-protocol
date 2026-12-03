@@ -33,26 +33,34 @@ pub struct PqVoucherSigner {
 
 impl PqVoucherSigner {
     /// Generates a fresh ephemeral ML-DSA-87 keypair and 32-byte salt, deriving the
-    /// `Channel.channel_id` commitment to pass to `open_channel`.
-    pub fn generate() -> Result<Self, String> {
+    /// cluster-bound `Channel.channel_id` commitment to pass to `open_channel`.
+    pub fn generate(chain_genesis: [u8; 32]) -> Result<Self, String> {
         let key_pair = PqdsaKeyPair::generate(&ML_DSA_87_SIGNING)
             .map_err(|_| "Failed to generate ML-DSA-87 keypair".to_string())?;
         let mut salt = [0u8; 32];
         SystemRandom::new()
             .fill(&mut salt)
             .map_err(|_| "Failed to generate PQ channel salt".to_string())?;
-        Self::from_parts(key_pair, salt)
+        Self::from_parts(chain_genesis, key_pair, salt)
     }
 
     /// Loads a persisted PKCS#8 ML-DSA-87 private key (DER) and 32-byte salt.
-    pub fn from_pkcs8_der_and_salt(pkcs8_der: &[u8], salt: [u8; 32]) -> Result<Self, String> {
+    pub fn from_pkcs8_der_and_salt(
+        chain_genesis: [u8; 32],
+        pkcs8_der: &[u8],
+        salt: [u8; 32],
+    ) -> Result<Self, String> {
         let key_pair = PqdsaKeyPair::from_pkcs8(&ML_DSA_87_SIGNING, pkcs8_der)
             .map_err(|_| "Invalid ML-DSA-87 PKCS#8 private key".to_string())?;
-        Self::from_parts(key_pair, salt)
+        Self::from_parts(chain_genesis, key_pair, salt)
     }
 
     /// Loads an ML-DSA-87 private key from a `0600` PEM file and 64-char hex salt.
-    pub fn from_pem_file_and_salt_hex(path: &str, salt_hex: &str) -> Result<Self, String> {
+    pub fn from_pem_file_and_salt_hex(
+        chain_genesis: [u8; 32],
+        path: &str,
+        salt_hex: &str,
+    ) -> Result<Self, String> {
         let meta = std::fs::metadata(path)
             .map_err(|_| "Failed to inspect PQ voucher key file".to_string())?;
         if !meta.is_file() || meta.len() > 16_384 {
@@ -72,15 +80,19 @@ impl PqVoucherSigner {
         let key = rustls_pemfile::private_key(&mut cur)
             .map_err(|_| "Invalid PQ voucher key PEM".to_string())?
             .ok_or_else(|| "Missing PQ voucher private key in PEM".to_string())?;
-        Self::from_pkcs8_der_and_salt(key.secret_der(), salt)
+        Self::from_pkcs8_der_and_salt(chain_genesis, key.secret_der(), salt)
     }
 
-    fn from_parts(key_pair: PqdsaKeyPair, salt: [u8; 32]) -> Result<Self, String> {
+    fn from_parts(
+        chain_genesis: [u8; 32],
+        key_pair: PqdsaKeyPair,
+        salt: [u8; 32],
+    ) -> Result<Self, String> {
         let pub_bytes = key_pair.public_key().as_ref();
         if pub_bytes.len() != ML_DSA_87_PUBLIC_KEY_LEN {
             return Err("Unexpected ML-DSA-87 public key length".into());
         }
-        let channel_id = derive_pq_channel_id(pub_bytes, &salt);
+        let channel_id = derive_pq_channel_id(&chain_genesis, pub_bytes, &salt);
         let public_key_b64 = BASE64.encode(pub_bytes);
         let salt_hex = hex::encode(salt);
         Ok(Self {
@@ -161,6 +173,7 @@ fn decode_exact_b64(encoded: &str, expected_len: usize) -> Result<Vec<u8>, Strin
 ///   requires ALL FOUR fields (`intent.pq_public_key`, `intent.pq_salt`, `intent.pq_signature`,
 ///   `voucher.pq_signature`) to be valid and bound to `on_chain_channel_id`.
 pub fn verify_pq_voucher_cosignatures(
+    chain_genesis: &[u8; 32],
     on_chain_channel_id: &[u8; 32],
     intent: &SignedIntent,
     intent_msg: &[u8],
@@ -196,7 +209,7 @@ pub fn verify_pq_voucher_cosignatures(
 
     let pk_bytes = decode_exact_b64(pk_b64, ML_DSA_87_PUBLIC_KEY_LEN)?;
     let salt = decode_salt_hex(salt_hex)?;
-    let expected_channel_id = derive_pq_channel_id(&pk_bytes, &salt);
+    let expected_channel_id = derive_pq_channel_id(chain_genesis, &pk_bytes, &salt);
     if &expected_channel_id != on_chain_channel_id {
         return Err("ML-DSA-87 public key does not match on-chain Channel.channel_id".into());
     }
@@ -236,14 +249,16 @@ mod tests {
 
     #[test]
     fn ml_dsa_87_cosignatures_bind_to_channel_id_and_reject_forgeries() {
-        let signer = PqVoucherSigner::generate().unwrap();
+        let chain_genesis = [0xce; 32];
+        let signer = PqVoucherSigner::generate(chain_genesis).unwrap();
         let channel_id = signer.channel_id();
         let program_id = [1u8; 32];
         let channel_key = [2u8; 32];
 
         let spend = sample_intent();
         let intent_msg = intent_bytes(&spend).unwrap();
-        let voucher_msg = encode_voucher_message(&program_id, &channel_key, &channel_id, 2000);
+        let voucher_msg =
+            encode_voucher_message(&chain_genesis, &program_id, &channel_key, &channel_id, 2000);
 
         let intent_pq_sig = signer.sign_base64(&intent_msg).unwrap();
         let voucher_pq_sig = signer.sign_base64(&voucher_msg).unwrap();
@@ -271,6 +286,7 @@ mod tests {
 
         // 1. Valid ML-DSA-87 co-signed intent + voucher passes under both strict and optional modes.
         verify_pq_voucher_cosignatures(
+            &chain_genesis,
             &channel_id,
             &signed_intent,
             &intent_msg,
@@ -280,10 +296,28 @@ mod tests {
         )
         .unwrap();
 
-        // 2. Tampered cumulative amount fails ML-DSA-87 verification even if Ed25519 were forged.
-        let forged_voucher_msg =
-            encode_voucher_message(&program_id, &channel_key, &channel_id, 999_999);
+        // Cross-cluster genesis mismatch MUST fail closed.
         assert!(verify_pq_voucher_cosignatures(
+            &[0x45; 32],
+            &channel_id,
+            &signed_intent,
+            &intent_msg,
+            &voucher,
+            &voucher_msg,
+            true,
+        )
+        .is_err());
+
+        // 2. Tampered cumulative amount fails ML-DSA-87 verification even if Ed25519 were forged.
+        let forged_voucher_msg = encode_voucher_message(
+            &chain_genesis,
+            &program_id,
+            &channel_key,
+            &channel_id,
+            999_999,
+        );
+        assert!(verify_pq_voucher_cosignatures(
+            &chain_genesis,
             &channel_id,
             &signed_intent,
             &intent_msg,
@@ -294,7 +328,7 @@ mod tests {
         .is_err());
 
         // 3. Attacker substituting their own ML-DSA-87 key fails Channel.channel_id binding!
-        let attacker = PqVoucherSigner::generate().unwrap();
+        let attacker = PqVoucherSigner::generate(chain_genesis).unwrap();
         let mut swapped_intent = signed_intent.clone();
         swapped_intent.pq_public_key = Some(attacker.public_key_b64().to_string());
         swapped_intent.pq_salt = Some(attacker.salt_hex().to_string());
@@ -302,6 +336,7 @@ mod tests {
         let mut swapped_voucher = voucher.clone();
         swapped_voucher.pq_signature = Some(attacker.sign_base64(&voucher_msg).unwrap());
         assert!(verify_pq_voucher_cosignatures(
+            &chain_genesis,
             &channel_id,
             &swapped_intent,
             &intent_msg,
@@ -323,6 +358,7 @@ mod tests {
             ..voucher.clone()
         };
         assert!(verify_pq_voucher_cosignatures(
+            &chain_genesis,
             &channel_id,
             &legacy_intent,
             &intent_msg,
@@ -332,6 +368,7 @@ mod tests {
         )
         .is_err());
         verify_pq_voucher_cosignatures(
+            &chain_genesis,
             &channel_id,
             &legacy_intent,
             &intent_msg,
@@ -343,6 +380,7 @@ mod tests {
 
         // 5. Partial downgrade (intent has PQ key, voucher omits pq_signature) MUST fail even when require_pq=false.
         assert!(verify_pq_voucher_cosignatures(
+            &chain_genesis,
             &channel_id,
             &signed_intent,
             &intent_msg,
@@ -354,7 +392,8 @@ mod tests {
 
         // 6. Round-trip PKCS#8 serialization preserves exact key & channel_id.
         let der = signer.to_pkcs8_der().unwrap();
-        let reloaded = PqVoucherSigner::from_pkcs8_der_and_salt(&der, *signer.salt()).unwrap();
+        let reloaded =
+            PqVoucherSigner::from_pkcs8_der_and_salt(chain_genesis, &der, *signer.salt()).unwrap();
         assert_eq!(reloaded.channel_id(), channel_id);
         let sig2 = reloaded.sign_base64(&voucher_msg).unwrap();
         let v2 = Voucher {
@@ -362,6 +401,7 @@ mod tests {
             ..voucher
         };
         verify_pq_voucher_cosignatures(
+            &chain_genesis,
             &channel_id,
             &signed_intent,
             &intent_msg,

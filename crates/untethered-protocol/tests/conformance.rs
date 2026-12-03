@@ -79,6 +79,7 @@ struct PricingVector {
 #[serde(rename_all = "camelCase")]
 struct VoucherVector {
     name: String,
+    chain_genesis: String,
     program: String,
     channel: String,
     channel_id_hex: String,
@@ -157,6 +158,7 @@ fn voucher_preimages_match_shared_vectors() {
     let fixture = load_fixture();
     assert!(!fixture.vouchers.is_empty());
     for case in fixture.vouchers {
+        let chain_genesis = parse_solana_address(&case.chain_genesis).unwrap();
         let program = parse_solana_address(&case.program).unwrap();
         let channel = parse_solana_address(&case.channel).unwrap();
         let channel_id: [u8; 32] = hex::decode(&case.channel_id_hex)
@@ -164,7 +166,8 @@ fn voucher_preimages_match_shared_vectors() {
             .try_into()
             .unwrap();
         let cumulative = parse_u64_decimal(&case.cumulative).unwrap();
-        let msg = encode_voucher_message(&program, &channel, &channel_id, cumulative);
+        let msg =
+            encode_voucher_message(&chain_genesis, &program, &channel, &channel_id, cumulative);
         assert_eq!(
             hex::encode(msg),
             case.expected_message_hex,

@@ -12,10 +12,11 @@ use tokio::sync::Mutex;
 use untethered_protocol::receipt::TrustCertification;
 use untethered_protocol::{
     account_discriminator, check_channel, check_labels, config_pda, decode_anchor_account,
-    encode_voucher_message, hash_manifest, intent_bytes, judge_increment, parse_solana_address,
-    parse_u64_decimal, printable, provider_pda, read_trust, trust_pda, verify_ed25519, Channel,
-    Config, IncrementClaim, IncrementVerdict, LabelCheckVerdict, LabelDef, Provider, ProviderTrust,
-    RouteManifest, SignedIntent, TrustView, Voucher,
+    encode_voucher_message, governance_pda, hash_manifest, intent_bytes, judge_increment,
+    parse_solana_address, parse_u64_decimal, printable, provider_pda, read_trust, trust_pda,
+    verify_ed25519, Channel, Config, GovernanceQueue, IncrementClaim, IncrementVerdict,
+    LabelCheckVerdict, LabelDef, Provider, ProviderTrust, RouteManifest, SignedIntent, TrustView,
+    Voucher,
 };
 use url::Url;
 
@@ -163,17 +164,18 @@ impl SolanaRpcClient {
         &self,
         channel_address: &str,
         manifest: &RouteManifest,
-    ) -> Result<(Config, Provider, Channel), ChainError> {
+    ) -> Result<(Config, GovernanceQueue, Provider, Channel), ChainError> {
         let provider_bytes = parse_solana_address(&manifest.provider)
             .map_err(|e| ChainError::Invalid(e.to_string()))?;
         let cfg_key = bs58::encode(config_pda(&self.program_id)).into_string();
+        let gov_key = bs58::encode(governance_pda(&self.program_id)).into_string();
         let prov_key = bs58::encode(provider_pda(&self.program_id, &provider_bytes)).into_string();
 
         let result = self
             .rpc_call(
                 "getMultipleAccounts",
                 json!([
-                    [cfg_key, prov_key, channel_address],
+                    [cfg_key, gov_key, prov_key, channel_address],
                     { "commitment": "finalized", "encoding": "base64" }
                 ]),
             )
@@ -181,15 +183,17 @@ impl SolanaRpcClient {
         let values = result
             .get("value")
             .and_then(Value::as_array)
-            .filter(|arr| arr.len() == 3)
+            .filter(|arr| arr.len() == 4)
             .ok_or_else(|| ChainError::Rpc("invalid getMultipleAccounts response".into()))?;
         if values.iter().any(Value::is_null) {
             return Err(ChainError::Invalid("Missing marketplace account".into()));
         }
         let config: Config = self.decode_owned_account("Config", &values[0])?;
-        let provider: Provider = self.decode_owned_account("Provider", &values[1])?;
-        let channel: Channel = self.decode_owned_account("Channel", &values[2])?;
-        Ok((config, provider, channel))
+        let governance: GovernanceQueue =
+            self.decode_owned_account("GovernanceQueue", &values[1])?;
+        let provider: Provider = self.decode_owned_account("Provider", &values[2])?;
+        let channel: Channel = self.decode_owned_account("Channel", &values[3])?;
+        Ok((config, governance, provider, channel))
     }
 
     pub async fn fetch_trust(&self, provider_address: &str) -> Result<TrustView, ChainError> {
@@ -293,6 +297,7 @@ struct CachedContext {
 pub struct SolanaPaymentAuthorizer {
     rpc: SolanaRpcClient,
     network: String,
+    chain_genesis: [u8; 32],
     manifest: RouteManifest,
     manifest_hash_hex: String,
     store: Arc<dyn VoucherJournal>,
@@ -312,6 +317,11 @@ impl SolanaPaymentAuthorizer {
         let program_addr = read_program_id_from_idl(idl_path)?;
         let rpc = SolanaRpcClient::new(rpc_url, &program_addr)?;
         let network = rpc.get_genesis_hash().await?;
+        let chain_genesis =
+            parse_solana_address(&network).map_err(|e| ChainError::Invalid(e.to_string()))?;
+        if chain_genesis == [0u8; 32] {
+            return Err(ChainError::Invalid("RPC returned zero genesis hash".into()));
+        }
         let manifest_hash_hex =
             hex::encode(hash_manifest(&manifest).map_err(|e| ChainError::Invalid(e.to_string()))?);
         let store = open_voucher_journal(database_target)
@@ -320,6 +330,7 @@ impl SolanaPaymentAuthorizer {
         Ok(Self {
             rpc,
             network,
+            chain_genesis,
             manifest,
             manifest_hash_hex,
             store,
@@ -342,8 +353,13 @@ impl SolanaPaymentAuthorizer {
                 }
             }
         }
-        let (config, provider, state) =
+        let (config, governance, provider, state) =
             self.rpc.fetch_paid_context(channel, &self.manifest).await?;
+        if governance.chain_genesis == [0u8; 32] || governance.chain_genesis != self.chain_genesis {
+            return Err(ChainError::Invalid(
+                "On-chain GovernanceQueue.chain_genesis does not match RPC genesis hash".into(),
+            ));
+        }
         if !self.cache_ttl.is_zero() {
             let mut guard = self.cache.lock().await;
             if guard.len() >= MAX_CHAIN_CACHE_ENTRIES {
@@ -449,6 +465,7 @@ impl PaymentAuthorizer for SolanaPaymentAuthorizer {
                 untethered_protocol::payment::decode_signature_base64(&voucher.signature)
                     .map_err(|_| PaymentError::Refused(None))?;
             let voucher_msg = encode_voucher_message(
+                &self.chain_genesis,
                 self.rpc.program_id(),
                 &channel_bytes,
                 &state.channel_id,
@@ -458,6 +475,7 @@ impl PaymentAuthorizer for SolanaPaymentAuthorizer {
                 return Err(PaymentError::Refused(None));
             }
             if crate::pq_voucher::verify_pq_voucher_cosignatures(
+                &self.chain_genesis,
                 &state.channel_id,
                 intent,
                 &intent_msg,

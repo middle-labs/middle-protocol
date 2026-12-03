@@ -17,7 +17,7 @@ import {
   feeVaultPda, fetchStats, fetchTrust, fetchVocabulary, governancePda, hashFile, isRestManifest, isoTime,
   labelPda, listProviders, loadManifest, parseExpiryDate, parseLabelPolicy, policyVerdict, pda, printable,
   proposeAdminInstruction, proposeTreasuryInstruction, providerPda, readStats, readTrust, readVoucher,
-  registerProviderInstruction, requireLabelInstruction, sameHash, setCircuitBreakerInstruction,
+  registerProviderInstruction, requireLabelInstruction, sameHash, setChainGenesisInstruction, setCircuitBreakerInstruction,
   setCuratorInstruction, setFeeInstruction, setGuardianInstruction, setLabelInstruction, setPausedInstruction,
   setProviderBannedInstruction, setProviderInfoInstruction, setVerifierInstruction, settleInstruction,
   signVoucher, statedView, statsPda, tokenAccount, trustPda, units, vaultPda, verifyVoucher,
@@ -46,21 +46,25 @@ async function fixture() {
   return { buyer, program: program.address, channel: channel.address, manifest, config, record, state };
 }
 
-test('vouchers bind the buyer, program, channel, incarnation and USDC amount', async () => {
+test('vouchers bind the cluster genesis, buyer, program, channel, incarnation and USDC amount', async () => {
   const { buyer, program, channel, state } = await fixture();
-  const voucher = await signVoucher(buyer, program, channel, state, 150000n);
+  const devnetGenesis = 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG';
+  const mainnetGenesis = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d';
+  const voucher = await signVoucher(buyer, devnetGenesis, program, channel, state, 150000n);
   const { cumulative, signature } = readVoucher(voucher);
-  assert.ok(await verifyVoucher(program, channel, state, cumulative, signature));
-  assert.equal(await verifyVoucher(SYSTEM, channel, state, cumulative, signature), false);
-  assert.equal(await verifyVoucher(program, SYSTEM, state, cumulative, signature), false);
-  assert.equal(await verifyVoucher(program, channel, state, cumulative + 1n, signature), false);
-  assert.equal(await verifyVoucher(program, channel, { ...state, channelId: Buffer.alloc(32, 2) }, cumulative, signature), false);
-  await assert.rejects(signVoucher(buyer, program, channel, state, state.deposit + 1n));
+  assert.ok(await verifyVoucher(devnetGenesis, program, channel, state, cumulative, signature));
+  assert.equal(await verifyVoucher(mainnetGenesis, program, channel, state, cumulative, signature), false);
+  assert.throws(() => voucherMessage(SYSTEM, program, channel, state.channelId, cumulative));
+  assert.equal(await verifyVoucher(devnetGenesis, SYSTEM, channel, state, cumulative, signature), false);
+  assert.equal(await verifyVoucher(devnetGenesis, program, SYSTEM, state, cumulative, signature), false);
+  assert.equal(await verifyVoucher(devnetGenesis, program, channel, state, cumulative + 1n, signature), false);
+  assert.equal(await verifyVoucher(devnetGenesis, program, channel, { ...state, channelId: Buffer.alloc(32, 2) }, cumulative, signature), false);
+  await assert.rejects(signVoucher(buyer, devnetGenesis, program, channel, state, state.deposit + 1n));
   assert.throws(() => readVoucher({ ...voucher, signature: voucher.signature + ' ' }));
-  const { data } = voucherInstruction(program, channel, state, cumulative, signature);
-  assert.equal(data.length, 236);
-  assert.deepEqual([...data.subarray(0, 16)], [1, 0, 48, 0, 255, 255, 16, 0, 255, 255, 112, 0, 124, 0, 255, 255]);
-  assert.equal(data.readBigUInt64LE(228), cumulative);
+  const { data } = voucherInstruction(devnetGenesis, program, channel, state, cumulative, signature);
+  assert.equal(data.length, 268);
+  assert.deepEqual([...data.subarray(0, 16)], [1, 0, 48, 0, 255, 255, 16, 0, 255, 255, 112, 0, 156, 0, 255, 255]);
+  assert.equal(data.readBigUInt64LE(260), cumulative);
 });
 
 test('provider manifest hashes are deterministic and bind exact price and policy', async (t) => {
@@ -95,16 +99,22 @@ test('authorization atomically accepts one voucher per paid call across restart'
   t.after(() => rm(folder, { recursive: true, force: true }));
   const filename = join(folder, 'payments.sqlite');
   const { buyer, program, channel, config, record, state, manifest } = await fixture();
-  const network = 'local-genesis';
+  const network = 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG';
+  const devnetGenesisBytes = Buffer.from('ce59db5080fc2c6d3bcf7ca90712d3c2e5e6c28f27f0dfbb9953bdb0894c03ab', 'hex');
   const signed = async (cumulative) => ({
     network, program, channel, provider: manifest.provider,
-    voucher: await signVoucher(buyer, program, channel, state, cumulative),
+    voucher: await signVoucher(buyer, network, program, channel, state, cumulative),
   });
-  const ledger = { config, provider: record, channel: state };
+  const ledger = {
+    config,
+    governanceQueue: { chainGenesis: devnetGenesisBytes },
+    provider: record,
+    channel: state,
+  };
   const anchor = {
     address: program,
     provider: { rpc: { getMultipleAccounts: () => ({ send: async () => ({
-      value: Array(3).fill({ owner: program, executable: false, data: ['', 'base64'] }),
+      value: Array(4).fill({ owner: program, executable: false, data: ['', 'base64'] }),
     }) }) } },
     coder: { accounts: { decode: (name) => ledger[name] } },
   };
@@ -579,14 +589,17 @@ test('the instruction builders match the generated interface: accounts, flags an
   const settle = await settleInstruction(real, { channel: channelKey, state, cumulative: 700n });
   check(settle, 'settle', [
     channelKey, mint, await vaultPda(program, channelKey), await tokenAccount(provider, mint),
-    feeVault, INSTRUCTIONS, TOKEN, stats,
+    feeVault, INSTRUCTIONS, TOKEN, stats, governance,
   ], 8 + 8);
   const treasuryTokens = await tokenAccount(treasury, mint);
   assert.ok(!settle.accounts.some(({ address }) => address === treasury || address === treasuryTokens));
   assert.deepEqual(idl.instructions.find(({ name }) => name === 'settle').accounts.map(({ name }) => name),
-    ['channel', 'mint', 'channel_vault', 'provider_tokens', 'fee_vault', 'instructions', 'token_program', 'provider_stats']);
+    ['channel', 'mint', 'channel_vault', 'provider_tokens', 'fee_vault', 'instructions', 'token_program', 'provider_stats', 'governance']);
 
-  // Role rotation, timelocked treasury & admin handover, circuit breaker, and fee sweep.
+  // Role rotation, timelocked treasury & admin handover, chain genesis pin, circuit breaker, and fee sweep.
+  check(await setChainGenesisInstruction(real, {
+    authority: admin, chainGenesis: 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG',
+  }), 'set_chain_genesis', [config, governance, admin, INSTRUCTIONS], 8 + 32);
   check(await setPausedInstruction(real, { authority: admin, paused: true }), 'set_paused',
     [config, admin, INSTRUCTIONS], 8 + 1);
   check(await setFeeInstruction(real, { authority: admin, feeBps: 500 }), 'set_fee',
@@ -890,7 +903,7 @@ test('voucherMessage matches shared cross-language conformance vectors', () => {
   assert.ok(fixture.vouchers.length > 0);
   for (const entry of fixture.vouchers) {
     const actual = Buffer.from(
-      voucherMessage(entry.program, entry.channel, Buffer.from(entry.channelIdHex, 'hex'), BigInt(entry.cumulative)),
+      voucherMessage(entry.chainGenesis, entry.program, entry.channel, Buffer.from(entry.channelIdHex, 'hex'), BigInt(entry.cumulative)),
     ).toString('hex');
     assert.equal(actual, entry.expectedMessageHex, entry.name);
   }

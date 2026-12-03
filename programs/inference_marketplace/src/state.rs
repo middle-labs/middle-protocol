@@ -68,11 +68,13 @@ pub struct PqGuard {
     pub used_bitmap: [u8; 128],
     pub approved_action_hash: [u8; 32],
     pub approved_expires_at: i64,
-    pub _reserved: [u8; 32],
+    /// Immutable cluster genesis hash snapshotted from `GovernanceQueue.chain_genesis`.
+    pub chain_genesis: [u8; 32],
 }
 
 /// Companion PDA (`seeds = [b"governance"]`) holding timelocked governance proposals
-/// so hot-path and trust contexts stay well within the 4 KB SBF stack frame.
+/// and the immutable cluster genesis hash so hot-path and trust contexts stay well
+/// within the 4 KB SBF stack frame.
 #[account(borsh)]
 #[derive(InitSpace)]
 pub struct GovernanceQueue {
@@ -87,8 +89,11 @@ pub struct GovernanceQueue {
     pub pending_treasury: Address,
     /// Earliest unix timestamp `apply_treasury` may execute (0 when none is pending).
     pub treasury_activates_at: i64,
+    /// Immutable cluster genesis hash (decoded from `rpc.getGenesisHash()`), consuming the
+    /// first 32 bytes of former `_reserved`. Once non-zero, it can never change.
+    pub chain_genesis: [u8; 32],
     /// Zero-initialized space reserved for future governance proposals.
-    pub _reserved: [u8; 64],
+    pub _reserved: [u8; 32],
 }
 
 #[account(borsh)]

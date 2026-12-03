@@ -10,8 +10,8 @@ use crate::{
         is_valid_deadline, settlement_amounts,
     },
     voucher::validate_voucher,
-    BuyerSequence, Channel, ChannelSettled, Config, MarketplaceError, Provider, ProviderStats,
-    STABLECOIN_DECIMALS,
+    BuyerSequence, Channel, ChannelSettled, Config, GovernanceQueue, MarketplaceError, Provider,
+    ProviderStats, STABLECOIN_DECIMALS,
 };
 
 const MAX_CHANNEL_SECONDS: i64 = 7 * 24 * 60 * 60;
@@ -106,13 +106,19 @@ pub(crate) fn open_channel(
 
 pub(crate) fn settle(ctx: &mut Context<Settle>, cumulative: u64) -> Result<()> {
     let now = Clock::get()?.unix_timestamp;
+    let chain_genesis = ctx.accounts.governance.chain_genesis;
     let channel = &mut ctx.accounts.channel;
     require!(now < channel.expires_at, MarketplaceError::ChannelExpired);
     require!(
         is_valid_cumulative(channel.settled, cumulative, channel.deposit),
         MarketplaceError::InvalidCumulative
     );
-    validate_voucher(&ctx.accounts.instructions, channel, cumulative)?;
+    validate_voucher(
+        &ctx.accounts.instructions,
+        &chain_genesis,
+        channel,
+        cumulative,
+    )?;
     require_token_destination(
         &ctx.accounts.provider_tokens,
         &channel.provider,
@@ -260,6 +266,8 @@ pub struct Settle {
     pub token_program: Program<Token>,
     #[account(mut, seeds = [b"stats", channel.provider.as_ref()], bump)]
     pub provider_stats: BorshAccount<ProviderStats>,
+    #[account(seeds = [b"governance"], bump)]
+    pub governance: BorshAccount<GovernanceQueue>,
 }
 
 #[derive(Accounts)]

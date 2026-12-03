@@ -42,6 +42,7 @@ pub const TREASURY_DELAY: i64 = 24 * 60 * 60;
 pub const MANIFEST: [u8; 32] = [42; 32];
 pub const CHANNEL_ID: [u8; 32] = [17; 32];
 pub const EVIDENCE: [u8; 32] = [5; 32];
+pub const CHAIN_GENESIS: [u8; 32] = [0xce; 32];
 
 /// Byte offsets inside a `ProviderStats` account, after the 8-byte discriminator.
 pub const STATS_FEE_UNITS: usize = 8 + 32;
@@ -201,11 +202,16 @@ pub fn create_token_account(
     get_associated_token_address_with_program_id(&owner, &mint, &TOKEN)
 }
 
-pub fn proof(buyer: &Keypair, channel: Address, cumulative: u64) -> Instruction {
-    let message = voucher_message(&channel, &CHANNEL_ID, cumulative);
+pub fn proof_for_genesis(
+    buyer: &Keypair,
+    chain_genesis: &[u8; 32],
+    channel: Address,
+    cumulative: u64,
+) -> Instruction {
+    let message = voucher_message(chain_genesis, &channel, &CHANNEL_ID, cumulative);
     let signature = buyer.sign_message(&message);
     let mut data = vec![
-        1, 0, 48, 0, 255, 255, 16, 0, 255, 255, 112, 0, 124, 0, 255, 255,
+        1, 0, 48, 0, 255, 255, 16, 0, 255, 255, 112, 0, 156, 0, 255, 255,
     ];
     data.extend_from_slice(buyer.pubkey().as_ref());
     data.extend_from_slice(signature.as_ref());
@@ -215,6 +221,10 @@ pub fn proof(buyer: &Keypair, channel: Address, cumulative: u64) -> Instruction 
         accounts: vec![],
         data,
     }
+}
+
+pub fn proof(buyer: &Keypair, channel: Address, cumulative: u64) -> Instruction {
+    proof_for_genesis(buyer, &CHAIN_GENESIS, channel, cumulative)
 }
 
 pub struct Market {
@@ -242,6 +252,7 @@ pub struct Market {
     pub fee_vault: Address,
     pub config: Address,
     pub governance: Address,
+    pub chain_genesis: [u8; 32],
     pub provider_record: Address,
     pub provider_stats: Address,
 }
@@ -265,9 +276,13 @@ impl Market {
     }
 
     pub fn with_fee(fee_bps: u16) -> Self {
+        Self::with_fee_and_genesis(fee_bps, CHAIN_GENESIS)
+    }
+
+    pub fn with_fee_and_genesis(fee_bps: u16, chain_genesis: [u8; 32]) -> Self {
         let artifact = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/deploy/inference_marketplace.so");
-        Self::with_program(fee_bps, artifact)
+        Self::with_keys_and_genesis(fee_bps, artifact, 0, chain_genesis)
     }
 
     pub fn with_program(fee_bps: u16, artifact: impl AsRef<std::path::Path>) -> Self {
@@ -277,6 +292,15 @@ impl Market {
     /// Fixed keys per `seed`, so a compute-unit figure is repeatable: the cost of a PDA
     /// derivation depends on the key it is derived from.
     pub fn with_keys(fee_bps: u16, artifact: impl AsRef<std::path::Path>, seed: u8) -> Self {
+        Self::with_keys_and_genesis(fee_bps, artifact, seed, CHAIN_GENESIS)
+    }
+
+    pub fn with_keys_and_genesis(
+        fee_bps: u16,
+        artifact: impl AsRef<std::path::Path>,
+        seed: u8,
+        chain_genesis: [u8; 32],
+    ) -> Self {
         let key = |n: u8| Keypair::new_from_array([seed.wrapping_mul(31).wrapping_add(n); 32]);
         let mut svm = LiteSVM::new();
         svm.add_program_from_file(ID, artifact)
@@ -352,6 +376,7 @@ impl Market {
                     guardian: guardian_addr,
                     verifier: verifier.pubkey(),
                     fee_bps,
+                    chain_genesis,
                 },
                 vec![
                     write(config),
@@ -423,6 +448,7 @@ impl Market {
             fee_vault,
             config,
             governance,
+            chain_genesis,
             provider_record,
             provider_stats,
         }
@@ -521,6 +547,7 @@ impl Market {
                 read(INSTRUCTIONS),
                 read(TOKEN),
                 write(self.provider_stats),
+                read(self.governance),
             ],
         )
     }
@@ -530,7 +557,12 @@ impl Market {
     }
 
     pub fn settle_as(&mut self, role: Role, sequence: u64, cumulative: u64) -> TransactionResult {
-        let proof = proof(&self.buyer, self.channel(sequence), cumulative);
+        let proof = proof_for_genesis(
+            &self.buyer,
+            &self.chain_genesis,
+            self.channel(sequence),
+            cumulative,
+        );
         let settle = self.settle_ix(sequence, cumulative);
         self.send_as(role, &[proof, settle])
     }
