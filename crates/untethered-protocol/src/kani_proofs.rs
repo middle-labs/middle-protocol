@@ -127,25 +127,28 @@ fn proof_two_phase_metered_billing_conservation_and_cap() {
 
 #[kani::proof]
 fn proof_voucher_encoding_matches_anchor_and_injective() {
+    let g1: [u8; 32] = kani::any();
     let p1: [u8; 32] = kani::any();
     let c1: [u8; 32] = kani::any();
     let id1: [u8; 32] = kani::any();
     let amt1: u64 = kani::any();
 
-    let m1 = encode_voucher_message(&p1, &c1, &id1, amt1);
+    let m1 = encode_voucher_message(&g1, &p1, &c1, &id1, amt1);
     assert_eq!(m1.len(), VOUCHER_LENGTH);
     assert_eq!(&m1[..20], &VOUCHER_DOMAIN);
-    assert_eq!(&m1[20..52], &p1);
-    assert_eq!(&m1[52..84], &c1);
-    assert_eq!(&m1[84..116], &id1);
-    assert_eq!(&m1[116..], &amt1.to_le_bytes());
+    assert_eq!(&m1[20..52], &g1);
+    assert_eq!(&m1[52..84], &p1);
+    assert_eq!(&m1[84..116], &c1);
+    assert_eq!(&m1[116..148], &id1);
+    assert_eq!(&m1[148..], &amt1.to_le_bytes());
 
+    let g2: [u8; 32] = kani::any();
     let p2: [u8; 32] = kani::any();
     let c2: [u8; 32] = kani::any();
     let id2: [u8; 32] = kani::any();
     let amt2: u64 = kani::any();
-    let m2 = encode_voucher_message(&p2, &c2, &id2, amt2);
-    assert_eq!(m1 == m2, (p1, c1, id1, amt1) == (p2, c2, id2, amt2));
+    let m2 = encode_voucher_message(&g2, &p2, &c2, &id2, amt2);
+    assert_eq!(m1 == m2, (g1, p1, c1, id1, amt1) == (g2, p2, c2, id2, amt2));
 }
 
 #[kani::proof]

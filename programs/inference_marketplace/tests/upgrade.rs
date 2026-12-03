@@ -75,7 +75,8 @@ fn anchor_accounts_match_untethered_protocol_borsh_layouts() {
     assert_eq!(gov.admin_expires_at, 100 + ADMIN_DELAY + ADMIN_WINDOW);
     assert_eq!(gov.pending_treasury, *market.alt_vault_2.as_array());
     assert_eq!(gov.treasury_activates_at, 100 + TREASURY_DELAY);
-    assert_eq!(gov._reserved, [0; 64]);
+    assert_eq!(gov.chain_genesis, CHAIN_GENESIS);
+    assert_eq!(gov._reserved, [0; 32]);
 
     let prov: ProtoProvider =
         decode_anchor_account("Provider", &market.data(&market.provider_record).unwrap()).unwrap();

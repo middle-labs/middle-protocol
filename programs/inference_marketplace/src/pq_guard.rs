@@ -139,18 +139,21 @@ pub fn wots_digits(msg_hash: &[u8; 32]) -> [u8; WOTS_LEN] {
     digits
 }
 
-/// Computes the canonical domain-separated governance action hash bound to program ID,
-/// action discriminator, monotonic `action_nonce`, and serialized action parameters.
+/// Computes the canonical domain-separated governance action hash bound to cluster genesis hash,
+/// program ID, action discriminator, monotonic `action_nonce`, and serialized action parameters.
 pub fn pq_action_hash(
+    chain_genesis: &[u8; 32],
     program_id: &[u8; 32],
     action_kind: u8,
     action_nonce: u64,
     payload_parts: &[&[u8]],
 ) -> [u8; 32] {
-    let mut buf = [0u8; 160];
+    let mut buf = [0u8; 192];
     let mut pos = 0usize;
-    buf[pos..pos + 11].copy_from_slice(b"PQG_ACT_V1\0");
+    buf[pos..pos + 11].copy_from_slice(b"PQG_ACT_V2\0");
     pos += 11;
+    buf[pos..pos + 32].copy_from_slice(chain_genesis);
+    pos += 32;
     buf[pos..pos + 32].copy_from_slice(program_id);
     pos += 32;
     buf[pos] = action_kind;
@@ -378,8 +381,15 @@ mod tests {
         let tree = build_merkle_tree(&master_seed, &pub_seed, height);
         let root = tree[height as usize][0];
 
+        let chain_genesis = [0x77u8; 32];
         let program_id = [0x11u8; 32];
-        let action_hash = pq_action_hash(&program_id, ACTION_SET_FEE, 1, &[&300u16.to_le_bytes()]);
+        let action_hash = pq_action_hash(
+            &chain_genesis,
+            &program_id,
+            ACTION_SET_FEE,
+            1,
+            &[&300u16.to_le_bytes()],
+        );
         let proof = sign_action(&master_seed, &pub_seed, &tree, 5, &action_hash);
 
         // Pinned cross-language golden vector matching `offchain/pq-guard.test.mjs`.
@@ -394,17 +404,17 @@ mod tests {
         assert_eq!(
             action_hash,
             [
-                0xb2, 0xeb, 0xb8, 0x6c, 0x9f, 0xdf, 0xe4, 0x4e, 0x10, 0x1d, 0x59, 0xdb, 0x76, 0xbd,
-                0x8a, 0x49, 0x70, 0x3a, 0xd6, 0x0e, 0xd7, 0x86, 0x31, 0x9c, 0xfe, 0x42, 0xb6, 0x02,
-                0xfe, 0x49, 0x4a, 0x2e,
+                0xe4, 0xcd, 0x8a, 0x16, 0x7f, 0x7d, 0x8e, 0x07, 0x9b, 0xfe, 0x85, 0x04, 0x29, 0x32,
+                0x99, 0x9e, 0xee, 0xfa, 0xda, 0x29, 0x17, 0x35, 0xf1, 0xed, 0xbe, 0x2c, 0x84, 0xba,
+                0xbb, 0x1b, 0x0d, 0x5a,
             ]
         );
         assert_eq!(
             sha256(&proof),
             [
-                0xbf, 0x1a, 0x37, 0x0a, 0x73, 0xb6, 0xb4, 0x21, 0xea, 0xa8, 0x61, 0x1d, 0x32, 0x1d,
-                0x15, 0xb7, 0xf3, 0x80, 0x87, 0x63, 0x01, 0x35, 0x26, 0xf7, 0xcf, 0x21, 0x33, 0x90,
-                0x6d, 0xbf, 0xbf, 0x6f,
+                0xe9, 0x91, 0x54, 0x03, 0x63, 0x69, 0x9d, 0x1b, 0x50, 0x85, 0x36, 0xa9, 0xba, 0x62,
+                0x5e, 0x56, 0x80, 0x59, 0x46, 0x29, 0x2e, 0x70, 0x5b, 0xdb, 0x0a, 0x52, 0xef, 0xdc,
+                0xe9, 0xd6, 0x4c, 0xed,
             ]
         );
 
@@ -429,14 +439,35 @@ mod tests {
             &tampered
         ));
 
-        // Wrong action hash fails closed.
-        let other_action = pq_action_hash(&program_id, ACTION_SET_FEE, 1, &[&500u16.to_le_bytes()]);
+        // Wrong action hash or wrong cluster genesis fails closed.
+        let other_action = pq_action_hash(
+            &chain_genesis,
+            &program_id,
+            ACTION_SET_FEE,
+            1,
+            &[&500u16.to_le_bytes()],
+        );
         assert!(!verify_wots_merkle_proof(
             &pub_seed,
             &root,
             height,
             5,
             &other_action,
+            &proof
+        ));
+        let other_cluster = pq_action_hash(
+            &[0x88u8; 32],
+            &program_id,
+            ACTION_SET_FEE,
+            1,
+            &[&300u16.to_le_bytes()],
+        );
+        assert!(!verify_wots_merkle_proof(
+            &pub_seed,
+            &root,
+            height,
+            5,
+            &other_cluster,
             &proof
         ));
 

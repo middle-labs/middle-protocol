@@ -295,33 +295,39 @@
   "vouchers": [
     {
       "name": "zero-cumulative",
+      "chainGenesis": "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG",
+      "chainGenesisHex": "ce59db5080fc2c6d3bcf7ca90712d3c2e5e6c28f27f0dfbb9953bdb0894c03ab",
       "program": "3yW3PMGuDvKYHDCq4PTttbmh8uqn8UihCCUaMR1zhLua",
       "channel": "3QsnAjymgKY9jmH3kaYnqYuWikXBaSptLFmUAUuVTXk2",
       "channelIdHex": "0000000000000000000000000000000000000000000000000000000000000000",
       "cumulative": "0",
       "programHex": "2c30bc6ee89243af03372926fbf17a5abaf3f3eddbfb578b9c6d973e2c224f65",
       "channelHex": "23d525ef81e8736393c48d06bac52a8530c37708ae3ae64895464cb925390887",
-      "expectedMessageHex": "494e464552454e43455f4348414e4e454c5f56312c30bc6ee89243af03372926fbf17a5abaf3f3eddbfb578b9c6d973e2c224f6523d525ef81e8736393c48d06bac52a8530c37708ae3ae64895464cb92539088700000000000000000000000000000000000000000000000000000000000000000000000000000000"
+      "expectedMessageHex": "494e464552454e43455f4348414e4e454c5f5632ce59db5080fc2c6d3bcf7ca90712d3c2e5e6c28f27f0dfbb9953bdb0894c03ab2c30bc6ee89243af03372926fbf17a5abaf3f3eddbfb578b9c6d973e2c224f6523d525ef81e8736393c48d06bac52a8530c37708ae3ae64895464cb92539088700000000000000000000000000000000000000000000000000000000000000000000000000000000"
     },
     {
       "name": "typical-devnet-voucher",
+      "chainGenesis": "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG",
+      "chainGenesisHex": "ce59db5080fc2c6d3bcf7ca90712d3c2e5e6c28f27f0dfbb9953bdb0894c03ab",
       "program": "3yW3PMGuDvKYHDCq4PTttbmh8uqn8UihCCUaMR1zhLua",
       "channel": "3QsnAjymgKY9jmH3kaYnqYuWikXBaSptLFmUAUuVTXk2",
       "channelIdHex": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
       "cumulative": "123456789",
       "programHex": "2c30bc6ee89243af03372926fbf17a5abaf3f3eddbfb578b9c6d973e2c224f65",
       "channelHex": "23d525ef81e8736393c48d06bac52a8530c37708ae3ae64895464cb925390887",
-      "expectedMessageHex": "494e464552454e43455f4348414e4e454c5f56312c30bc6ee89243af03372926fbf17a5abaf3f3eddbfb578b9c6d973e2c224f6523d525ef81e8736393c48d06bac52a8530c37708ae3ae64895464cb9253908870123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef15cd5b0700000000"
+      "expectedMessageHex": "494e464552454e43455f4348414e4e454c5f5632ce59db5080fc2c6d3bcf7ca90712d3c2e5e6c28f27f0dfbb9953bdb0894c03ab2c30bc6ee89243af03372926fbf17a5abaf3f3eddbfb578b9c6d973e2c224f6523d525ef81e8736393c48d06bac52a8530c37708ae3ae64895464cb9253908870123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef15cd5b0700000000"
     },
     {
       "name": "u64-max-cumulative",
+      "chainGenesis": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+      "chainGenesisHex": "45296998a6f8e2a784db5d9f95e18fc23f70441a1039446801089879b08c7ef0",
       "program": "11111111111111111111111111111111",
       "channel": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
       "channelIdHex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
       "cumulative": "18446744073709551615",
       "programHex": "0000000000000000000000000000000000000000000000000000000000000000",
       "channelHex": "c10e370e4f818873eae8ba2abf26236b4781a83bc7d8157ab132066fe039286e",
-      "expectedMessageHex": "494e464552454e43455f4348414e4e454c5f56310000000000000000000000000000000000000000000000000000000000000000c10e370e4f818873eae8ba2abf26236b4781a83bc7d8157ab132066fe039286effffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      "expectedMessageHex": "494e464552454e43455f4348414e4e454c5f563245296998a6f8e2a784db5d9f95e18fc23f70441a1039446801089879b08c7ef00000000000000000000000000000000000000000000000000000000000000000c10e370e4f818873eae8ba2abf26236b4781a83bc7d8157ab132066fe039286effffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
     }
   ],
   "spendIntents": [

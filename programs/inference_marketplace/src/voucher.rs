@@ -9,18 +9,30 @@ use crate::{
 const ED25519_PROGRAM: Address = address!("Ed25519SigVerify111111111111111111111111111");
 
 pub fn voucher_message(
+    chain_genesis: &[u8; 32],
     channel: &Address,
     channel_id: &[u8; 32],
     cumulative: u64,
 ) -> [u8; VOUCHER_LENGTH] {
-    encode_message(ID.as_array(), channel.as_array(), channel_id, cumulative)
+    encode_message(
+        chain_genesis,
+        ID.as_array(),
+        channel.as_array(),
+        channel_id,
+        cumulative,
+    )
 }
 
 pub(crate) fn validate_voucher(
     instructions: &SysvarInstructions,
+    chain_genesis: &[u8; 32],
     channel: &BorshAccount<Channel>,
     cumulative: u64,
 ) -> Result<()> {
+    require!(
+        chain_genesis != &[0u8; 32],
+        MarketplaceError::InvalidVoucher
+    );
     let current = instructions.get_instruction_relative(0)?;
     require_keys_eq!(
         *current.get_program_id(),
@@ -39,7 +51,12 @@ pub(crate) fn validate_voucher(
         ED25519_PROGRAM,
         MarketplaceError::InvalidVoucher
     );
-    let message = voucher_message(channel.address(), &channel.channel_id, cumulative);
+    let message = voucher_message(
+        chain_genesis,
+        channel.address(),
+        &channel.channel_id,
+        cumulative,
+    );
     require!(
         matches_proof(
             proof.get_instruction_data(),

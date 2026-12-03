@@ -5,9 +5,9 @@ use super::channels::require_token_destination;
 use super::pq::consume_pq_approval_if_enabled;
 use crate::{
     events::{
-        AdminChanged, AdminProposed, CircuitBreakerChanged, ConfigInitialized, CuratorChanged,
-        FeeScheduled, FeesWithdrawn, GuardianChanged, PausedChanged, TreasuryChanged,
-        TreasuryProposed, VerifierChanged,
+        AdminChanged, AdminProposed, ChainGenesisSet, CircuitBreakerChanged, ConfigInitialized,
+        CuratorChanged, FeeScheduled, FeesWithdrawn, GuardianChanged, PausedChanged,
+        TreasuryChanged, TreasuryProposed, VerifierChanged,
     },
     pq_guard::{
         ACTION_ACCEPT_ADMIN, ACTION_APPLY_TREASURY, ACTION_PROPOSE_ADMIN, ACTION_PROPOSE_TREASURY,
@@ -46,6 +46,7 @@ pub(crate) fn initialize(
     guardian: Address,
     verifier: Address,
     fee_bps: u16,
+    chain_genesis: [u8; 32],
 ) -> Result<()> {
     let upgrade_authority = *ctx.accounts.upgrade_authority.address();
     let data_view: &AccountView = ctx.accounts.program_data.as_ref();
@@ -96,6 +97,7 @@ pub(crate) fn initialize(
         MarketplaceError::InvalidValue
     );
     require!(fee_bps <= MAX_FEE_BPS, MarketplaceError::InvalidFee);
+    require!(chain_genesis != [0; 32], MarketplaceError::InvalidValue);
     require_eq!(
         ctx.accounts.mint.decimals(),
         STABLECOIN_DECIMALS,
@@ -130,7 +132,8 @@ pub(crate) fn initialize(
     governance.admin_expires_at = 0;
     governance.pending_treasury = Address::default();
     governance.treasury_activates_at = 0;
-    governance._reserved = [0; 64];
+    governance.chain_genesis = chain_genesis;
+    governance._reserved = [0; 32];
 
     let mut event = anchor_lang::FixedVec::<u8, { 8 + ConfigInitialized::INIT_SPACE }>::new();
     emit!(
@@ -142,6 +145,33 @@ pub(crate) fn initialize(
             mint,
             fee_bps,
             upgrade_authority,
+        },
+        &mut event
+    );
+    Ok(())
+}
+
+/// Write-once migration setter for upgraded deployments whose `GovernanceQueue.chain_genesis`
+/// was previously zeroed `_reserved`. Once non-zero, `chain_genesis` is permanently immutable.
+pub(crate) fn set_chain_genesis(
+    ctx: &mut Context<ManageProposal>,
+    chain_genesis: [u8; 32],
+) -> Result<()> {
+    require_cpi_invocation(&ctx.accounts.instructions)?;
+    let authority = *ctx.accounts.authority.address();
+    let config = &ctx.accounts.config;
+    let governance = &mut ctx.accounts.governance;
+    require_keys_eq!(authority, config.admin, MarketplaceError::Unauthorized);
+    require!(
+        governance.chain_genesis == [0; 32] && chain_genesis != [0; 32],
+        MarketplaceError::InvalidValue
+    );
+    governance.chain_genesis = chain_genesis;
+    let mut event = anchor_lang::FixedVec::<u8, { 8 + ChainGenesisSet::INIT_SPACE }>::new();
+    emit!(
+        ChainGenesisSet {
+            chain_genesis,
+            authority,
         },
         &mut event
     );

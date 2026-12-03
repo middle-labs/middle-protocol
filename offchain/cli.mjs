@@ -22,7 +22,7 @@ import {
   loadManifest, parseExpiryDate, parseLabelName, parseLabelPolicy, policyVerdict, programDataPda,
   proposeAdminInstruction, proposeTreasuryInstruction, providerPda, readVoucher,
   registerProviderInstruction, requireLabelInstruction, resolveLabels, sameHash,
-  setCircuitBreakerInstruction, setCuratorInstruction, setFeeInstruction, setGuardianInstruction,
+  setChainGenesisInstruction, setCircuitBreakerInstruction, setCuratorInstruction, setFeeInstruction, setGuardianInstruction,
   setLabelInstruction, setPausedInstruction, setProviderBannedInstruction,
   setProviderInfoInstruction, setVerifierInstruction, settleInstruction, signVoucher, statedView,
   tokenAccount, units, unixNow, vaultPda, verifyVoucher, voucherInstruction,
@@ -68,6 +68,7 @@ const usage = `Untethered Router
   apply-treasury [--authority VAULT_PDA --export-tx]  (after 24h timelock)
   propose-admin --admin VAULT_PDA | --cancel [--authority VAULT_PDA --export-tx]  (48h timelock, 7d accept window)
   accept-admin [--authority VAULT_PDA --export-tx]  (upgrade authority does not move with it)
+  set-chain-genesis [--authority VAULT_PDA --export-tx]  (write-once migration to pin cluster genesis hash)
   set-circuit-breaker --max-deposit UNITS --window-cap UNITS --window-secs SECONDS [--authority VAULT_PDA --export-tx]
   withdraw-fees  (anyone; sweeps the fee vault to the treasury's token account)
   set-curator --curator VAULT_PDA [--void] | --disable [--authority VAULT_PDA --export-tx]
@@ -641,8 +642,8 @@ async function run(command, values, program, wallet, keyBytes) {
     const feeBps = Number(units(required(values, 'fee-bps'), 'Fee'));
     if (feeBps > 1000) throw new Error('Maximum fee is 1,000 basis points');
     await submit(await initializeInstruction(program, {
-      upgradeAuthority: walletAddress, admin, treasury, guardian, verifier, feeBps, mint,
-    }), { upgradeAuthority: walletAddress, admin, treasury, guardian, verifier, feeBps, mint }, [], walletAddress);
+      upgradeAuthority: walletAddress, admin, treasury, guardian, verifier, feeBps, mint, chainGenesis: network,
+    }), { upgradeAuthority: walletAddress, admin, treasury, guardian, verifier, feeBps, mint, chainGenesis: network }, [], walletAddress);
     return;
   }
 
@@ -816,6 +817,14 @@ async function run(command, values, program, wallet, keyBytes) {
     }, [], authority);
     return;
   }
+  if (command === 'set-chain-genesis') {
+    const authority = values.authority ? address(values.authority) : config.admin;
+    if (authority !== config.admin) throw new Error('Use the admin authority');
+    const chainGenesis = await getNetwork(program);
+    await submit(await setChainGenesisInstruction(program, { authority, chainGenesis }),
+      { authority, chainGenesis }, [], authority);
+    return;
+  }
   if (command === 'set-circuit-breaker') {
     const authority = values.authority ? address(values.authority) : config.admin;
     if (authority !== config.admin && authority !== config.guardian) {
@@ -954,16 +963,17 @@ async function run(command, values, program, wallet, keyBytes) {
   if (command === 'infer') {
     const terms = requireManifest();
     if (isRestManifest(terms)) throw new Error('Use the metered REST API and client for a version 3 manifest');
-    const [current, record, state] = await fetchPaidContext(program, channel, terms);
+    const network = await getNetwork(program);
+    const [current, record, state] = await fetchPaidContext(program, channel, terms, network);
     checkChannel(current, record, state, terms, unixNow());
     const cumulative = units(required(values, 'amount'));
     const price = units(terms.priceUnits);
     if (cumulative < state.settled + price) throw new Error('Cumulative amount cannot cover the next request');
-    const voucher = await signVoucher(wallet, program.address, channel, state, cumulative);
+    const voucher = await signVoucher(wallet, network, program.address, channel, state, cumulative);
     const prompt = await readPrompt();
     const request = json({ prompt, voucher });
     if (Buffer.byteLength(request) > 16_384) throw new Error('Encoded request exceeds 16 KiB');
-    output(await runTee(terms, await getNetwork(program), program.address, channel, request));
+    output(await runTee(terms, network, program.address, channel, request));
     return;
   }
 
@@ -1032,7 +1042,8 @@ async function run(command, values, program, wallet, keyBytes) {
   }
   if (!voucher) throw new Error('No accepted voucher for this channel');
   const { cumulative, signature } = readVoucher(voucher);
-  if (!await verifyVoucher(program.address, channel, state, cumulative, signature)) throw new Error('Invalid voucher signature');
+  const network = await getNetwork(program);
+  if (!await verifyVoucher(network, program.address, channel, state, cumulative, signature)) throw new Error('Invalid voucher signature');
   if (command === 'settle-rings') {
     const { prepareRingsSettle, settlementNetProviderAmount } = await import('./rings.mjs');
     if (walletAddress !== provider) throw new Error('Sign settle-rings with the provider wallet');
@@ -1041,7 +1052,7 @@ async function run(command, values, program, wallet, keyBytes) {
     if (netProviderAmount === 0n) throw new Error('Net provider payout is zero; use plain settle');
     const recipient = values['to-shielded'] ?? provider;
     const settleIx = await settleInstruction(program, { channel, state, cumulative });
-    const vIx = voucherInstruction(program.address, channel, state, cumulative, signature);
+    const vIx = voucherInstruction(network, program.address, channel, state, cumulative, signature);
     const transaction = await prepareRingsSettle({
       rings, feePayer: walletAddress, provider, recipient, programAddress: program.address,
       cumulative, netProviderAmount, voucherInstruction: vIx, settleInstruction: settleIx,
@@ -1058,7 +1069,7 @@ async function run(command, values, program, wallet, keyBytes) {
   await submit(await settleInstruction(program, { channel, state, cumulative }),
     { channel, provider, mint, cumulative }, [
       await getOrCreateAta(wallet, provider, mint),
-      voucherInstruction(program.address, channel, state, cumulative, signature),
+      voucherInstruction(network, program.address, channel, state, cumulative, signature),
     ]);
 }
 

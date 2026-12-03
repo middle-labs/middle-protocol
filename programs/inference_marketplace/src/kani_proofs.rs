@@ -789,52 +789,58 @@ fn proof_provider_stats_ban_invariants() {
 
 #[kani::proof]
 fn proof_voucher_encoding_injective_and_fixed_offsets() {
+    let g1: [u8; 32] = kani::any();
     let p1: [u8; 32] = kani::any();
     let c1: [u8; 32] = kani::any();
     let id1: [u8; 32] = kani::any();
     let amt1: u64 = kani::any();
 
+    let g2: [u8; 32] = kani::any();
     let p2: [u8; 32] = kani::any();
     let c2: [u8; 32] = kani::any();
     let id2: [u8; 32] = kani::any();
     let amt2: u64 = kani::any();
 
-    let m1 = encode_message(&p1, &c1, &id1, amt1);
-    let m2 = encode_message(&p2, &c2, &id2, amt2);
+    let m1 = encode_message(&g1, &p1, &c1, &id1, amt1);
+    let m2 = encode_message(&g2, &p2, &c2, &id2, amt2);
 
-    assert_eq!(&m1[..20], b"INFERENCE_CHANNEL_V1");
-    assert_eq!(&m1[20..52], &p1[..]);
-    assert_eq!(&m1[52..84], &c1[..]);
-    assert_eq!(&m1[84..116], &id1[..]);
-    assert_eq!(&m1[116..124], &amt1.to_le_bytes()[..]);
+    assert_eq!(&m1[..20], b"INFERENCE_CHANNEL_V2");
+    assert_eq!(&m1[20..52], &g1[..]);
+    assert_eq!(&m1[52..84], &p1[..]);
+    assert_eq!(&m1[84..116], &c1[..]);
+    assert_eq!(&m1[116..148], &id1[..]);
+    assert_eq!(&m1[148..156], &amt1.to_le_bytes()[..]);
 
-    // Bijective field commitment: equal encodings imply identical tuple.
-    assert_eq!(m1 == m2, p1 == p2 && c1 == c2 && id1 == id2 && amt1 == amt2);
+    // Bijective field commitment: equal encodings imply identical tuple (incl. chain_genesis).
+    assert_eq!(
+        m1 == m2,
+        g1 == g2 && p1 == p2 && c1 == c2 && id1 == id2 && amt1 == amt2
+    );
 }
 
 #[kani::proof]
-#[kani::unwind(126)]
+#[kani::unwind(158)]
 fn proof_matches_proof_safe_and_exact_binding() {
     let buyer: [u8; 32] = kani::any();
     let message: [u8; VOUCHER_LENGTH] = kani::any();
 
-    // 1. Any non-236 length slice (0..=240, != 236) is safely rejected without panicking.
-    let short_or_long: [u8; 240] = kani::any();
+    // 1. Any non-268 length slice (0..=272, != 268) is safely rejected without panicking.
+    let short_or_long: [u8; 272] = kani::any();
     let bad_len: usize = kani::any();
-    kani::assume(bad_len <= short_or_long.len() && bad_len != 236);
+    kani::assume(bad_len <= short_or_long.len() && bad_len != 268);
     assert!(!matches_proof(&short_or_long[..bad_len], &buyer, &message));
 
-    // 2. For exact 236-byte proofs, `matches_proof` is an exact iff on header, buyer, and message,
+    // 2. For exact 268-byte proofs, `matches_proof` is an exact iff on header, buyer, and message,
     //    and completely ignores the 64-byte signature slot [48..112] (verified by Ed25519 precompile).
-    let buf: [u8; 236] = kani::any();
+    let buf: [u8; 268] = kani::any();
     let ok = matches_proof(&buf, &buyer, &message);
 
     let header_ok = buf[..16]
         == [
-            1, 0, 48, 0, 255, 255, 16, 0, 255, 255, 112, 0, 124, 0, 255, 255,
+            1, 0, 48, 0, 255, 255, 16, 0, 255, 255, 112, 0, 156, 0, 255, 255,
         ];
     let buyer_ok = buf[16..48] == buyer[..];
-    let msg_ok = buf[112..236] == message[..];
+    let msg_ok = buf[112..268] == message[..];
     assert_eq!(ok, header_ok && buyer_ok && msg_ok);
 }
 

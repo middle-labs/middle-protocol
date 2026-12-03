@@ -97,11 +97,22 @@ export const trustPda = (program, provider) => pda(program, 'trust', addressByte
 export const statsPda = (program, provider) => pda(program, 'stats', addressBytes(provider));
 export const labelPda = (program, name) => pda(program, 'label', textBytes(parseLabelName(name), LABEL_NAME_LENGTH));
 
-export function voucherMessage(program, channel, channelId, cumulative) {
+export function chainGenesisBytes(chainGenesis) {
+  const raw = typeof chainGenesis === 'string'
+    ? Buffer.from(addressBytes(chainGenesis))
+    : Buffer.from(chainGenesis);
+  if (raw.length !== 32 || raw.every((byte) => byte === 0)) {
+    throw new Error('Invalid chain genesis hash');
+  }
+  return raw;
+}
+
+export function voucherMessage(chainGenesis, program, channel, channelId, cumulative) {
+  const genesis = chainGenesisBytes(chainGenesis);
   const incarnation = Buffer.from(channelId);
   if (incarnation.length !== 32) throw new Error('Invalid channel ID');
   return Buffer.concat([
-    Buffer.from('INFERENCE_CHANNEL_V1'), addressBytes(program), addressBytes(channel),
+    Buffer.from('INFERENCE_CHANNEL_V2'), genesis, addressBytes(program), addressBytes(channel),
     incarnation, u64(cumulative),
   ]);
 }
@@ -118,22 +129,22 @@ export function readVoucher(value) {
   return { cumulative, signature };
 }
 
-export async function signVoucher(wallet, program, channel, state, cumulative) {
+export async function signVoucher(wallet, chainGenesis, program, channel, state, cumulative) {
   if (state.buyer !== wallet.address || cumulative <= state.settled || cumulative > state.deposit) {
     throw new Error('Voucher requires the channel buyer and an amount within the open balance');
   }
-  const message = voucherMessage(program, channel, state.channelId, cumulative);
+  const message = voucherMessage(chainGenesis, program, channel, state.channelId, cumulative);
   const signature = await signBytes(wallet.keyPair.privateKey, message);
   return { cumulativeUnits: cumulative.toString(), signature: Buffer.from(signature).toString('base64') };
 }
 
-export function verifyVoucher(program, channel, state, cumulative, signature) {
-  const message = voucherMessage(program, channel, state.channelId, cumulative);
+export function verifyVoucher(chainGenesis, program, channel, state, cumulative, signature) {
+  const message = voucherMessage(chainGenesis, program, channel, state.channelId, cumulative);
   return getPublicKeyFromAddress(state.buyer).then((key) => verifySignature(key, signature, message));
 }
 
-export function voucherInstruction(program, channel, state, cumulative, signature) {
-  const message = voucherMessage(program, channel, state.channelId, cumulative);
+export function voucherInstruction(chainGenesis, program, channel, state, cumulative, signature) {
+  const message = voucherMessage(chainGenesis, program, channel, state.channelId, cumulative);
   const header = Buffer.alloc(16);
   header[0] = 1;
   [48, 65535, 16, 65535, 112, message.length, 65535].forEach((field, index) => {
@@ -183,18 +194,27 @@ export async function fetchOwned(program, name, key, nullable = false) {
   throw new Error(`Missing marketplace account ${key}`);
 }
 
-export async function fetchPaidContext(program, channel, manifest) {
-  const [config, record] = await Promise.all([
-    configPda(program.address), providerPda(program.address, manifest.provider),
+export async function fetchPaidContext(program, channel, manifest, expectedChainGenesis = null) {
+  const [config, governance, record] = await Promise.all([
+    configPda(program.address), governancePda(program.address), providerPda(program.address, manifest.provider),
   ]);
   const { value } = await program.provider.rpc
-    .getMultipleAccounts([config, record, channel], { commitment, encoding: 'base64' })
+    .getMultipleAccounts([config, governance, record, channel], { commitment, encoding: 'base64' })
     .send({ abortSignal: AbortSignal.timeout(6_000) });
-  return ['config', 'provider', 'channel'].map((name, index) => {
-    const raw = value[index];
-    if (!raw) throw new Error('Missing marketplace account');
-    return decodeOwned(program, name, raw);
-  });
+  const [decodedConfig, decodedGovernance, decodedRecord, decodedChannel] =
+    ['config', 'governanceQueue', 'provider', 'channel'].map((name, index) => {
+      const raw = value[index];
+      if (!raw) throw new Error('Missing marketplace account');
+      return decodeOwned(program, name, raw);
+    });
+  const onChainGenesis = Buffer.from(decodedGovernance.chainGenesis ?? []);
+  if (onChainGenesis.length !== 32 || onChainGenesis.every((byte) => byte === 0)) {
+    throw new Error('On-chain GovernanceQueue.chain_genesis is unset');
+  }
+  if (expectedChainGenesis !== null && !onChainGenesis.equals(chainGenesisBytes(expectedChainGenesis))) {
+    throw new Error('On-chain GovernanceQueue.chain_genesis does not match cluster genesis hash');
+  }
+  return [decodedConfig, decodedRecord, decodedChannel, decodedGovernance];
 }
 
 const LABEL_NAME_LENGTH = 16;
@@ -503,8 +523,8 @@ export function decodeLabelHistory(program, trustAddress, transactions, vocabula
 export const buildInstruction = (program, method, args, accounts) =>
   program.methods[method](...args).accountsStrict(accounts).instruction();
 
-export async function initializeInstruction(program, { upgradeAuthority, admin, treasury, guardian, verifier, feeBps, mint }) {
-  return buildInstruction(program, 'initialize', [admin, treasury, guardian, verifier, feeBps], {
+export async function initializeInstruction(program, { upgradeAuthority, admin, treasury, guardian, verifier, feeBps, mint, chainGenesis }) {
+  return buildInstruction(program, 'initialize', [admin, treasury, guardian, verifier, feeBps, Array.from(chainGenesisBytes(chainGenesis))], {
     config: await configPda(program.address),
     governance: await governancePda(program.address),
     upgradeAuthority,
@@ -513,6 +533,15 @@ export async function initializeInstruction(program, { upgradeAuthority, admin, 
     feeVault: await feeVaultPda(program.address, mint),
     tokenProgram: TOKEN,
     systemProgram: SYSTEM,
+  });
+}
+
+export async function setChainGenesisInstruction(program, { authority, chainGenesis }) {
+  return buildInstruction(program, 'setChainGenesis', [Array.from(chainGenesisBytes(chainGenesis))], {
+    config: await configPda(program.address),
+    governance: await governancePda(program.address),
+    authority,
+    instructions: INSTRUCTIONS,
   });
 }
 
@@ -663,6 +692,7 @@ export async function settleInstruction(program, { channel, state, cumulative })
     providerTokens: await tokenAccount(state.provider, state.mint),
     feeVault: await feeVaultPda(program.address, state.mint),
     instructions: INSTRUCTIONS, tokenProgram: TOKEN, providerStats: await statsPda(program.address, state.provider),
+    governance: await governancePda(program.address),
   });
 }
 
@@ -720,6 +750,14 @@ export function auditGovernanceState({ programData, config, governance, expected
       issues.push(`Expected ${label}=${want}, found ${actual}`);
     }
   }
+  const govGenesisBytes = governance?.chainGenesis ? Buffer.from(governance.chainGenesis) : null;
+  const govGenesisZero = govGenesisBytes ? govGenesisBytes.every((b) => b === 0) : false;
+  if (govGenesisBytes && (govGenesisBytes.length !== 32 || govGenesisZero)) {
+    issues.push('GovernanceQueue.chain_genesis is unset (all zeros)');
+  }
+  const govGenesisAddress = govGenesisBytes && govGenesisBytes.length === 32 && !govGenesisZero
+    ? getAddressDecoder().decode(govGenesisBytes)
+    : null;
   return {
     ok: issues.length === 0,
     issues,
@@ -752,6 +790,7 @@ export function auditGovernanceState({ programData, config, governance, expected
     },
     governance: governance ? {
       version: governance.version,
+      chainGenesis: govGenesisAddress,
       pendingAdmin: governance.pendingAdmin === SYSTEM ? null : governance.pendingAdmin,
       adminActivatesAt: isoTime(governance.adminActivatesAt),
       adminExpiresAt: isoTime(governance.adminExpiresAt),

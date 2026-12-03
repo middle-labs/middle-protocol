@@ -6,16 +6,21 @@ use sha2::{Digest, Sha256};
 
 use crate::manifest::ProtocolError;
 
-pub const VOUCHER_LENGTH: usize = 124;
-pub const VOUCHER_DOMAIN: [u8; 20] = *b"INFERENCE_CHANNEL_V1";
-pub const PQ_CHANNEL_DOMAIN: &[u8] = b"UNTETHERED_PQ_CHANNEL_V1\0";
+pub const VOUCHER_LENGTH: usize = 156;
+pub const VOUCHER_DOMAIN: [u8; 20] = *b"INFERENCE_CHANNEL_V2";
+pub const PQ_CHANNEL_DOMAIN: &[u8] = b"UNTETHERED_PQ_CHANNEL_V2\0";
 
-/// Derives a post-quantum-bound `Channel.channel_id` commitment pinning the buyer's
-/// ML-DSA-87 public key immutably into the on-chain Solana `Channel` account with zero
-/// schema change: `SHA-256("UNTETHERED_PQ_CHANNEL_V1\0" || pq_public_key_raw || salt)`.
-pub fn derive_pq_channel_id(pq_public_key_raw: &[u8], salt: &[u8; 32]) -> [u8; 32] {
+/// Derives a cluster- and post-quantum-bound `Channel.channel_id` commitment pinning the
+/// cluster genesis hash and buyer's ML-DSA-87 public key immutably into `Channel.channel_id`:
+/// `SHA-256("UNTETHERED_PQ_CHANNEL_V2\0" || chain_genesis || pq_public_key_raw || salt)`.
+pub fn derive_pq_channel_id(
+    chain_genesis: &[u8; 32],
+    pq_public_key_raw: &[u8],
+    salt: &[u8; 32],
+) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(PQ_CHANNEL_DOMAIN);
+    hasher.update(chain_genesis);
     hasher.update(pq_public_key_raw);
     hasher.update(salt);
     hasher.finalize().into()
@@ -26,8 +31,9 @@ pub const ROUTER_RELEASE_PATH: &str = "/v1/router/release";
 pub const CUMULATIVE_HEADER: &str = "x-router-cumulative";
 pub const PAID_PATHS: [&str; 3] = ["/v1/messages", "/v1/chat/completions", "/v1/responses"];
 
-/// Encodes the exact 124-byte voucher preimage verified by `programs/inference_marketplace/src/voucher_format.rs`.
+/// Encodes the exact 156-byte voucher preimage verified by `programs/inference_marketplace/src/voucher_format.rs`.
 pub fn encode_voucher_message(
+    chain_genesis: &[u8; 32],
     program: &[u8; 32],
     channel: &[u8; 32],
     channel_id: &[u8; 32],
@@ -35,10 +41,11 @@ pub fn encode_voucher_message(
 ) -> [u8; VOUCHER_LENGTH] {
     let mut message = [0u8; VOUCHER_LENGTH];
     message[..20].copy_from_slice(&VOUCHER_DOMAIN);
-    message[20..52].copy_from_slice(program);
-    message[52..84].copy_from_slice(channel);
-    message[84..116].copy_from_slice(channel_id);
-    message[116..].copy_from_slice(&cumulative.to_le_bytes());
+    message[20..52].copy_from_slice(chain_genesis);
+    message[52..84].copy_from_slice(program);
+    message[84..116].copy_from_slice(channel);
+    message[116..148].copy_from_slice(channel_id);
+    message[148..].copy_from_slice(&cumulative.to_le_bytes());
     message
 }
 
@@ -101,7 +108,7 @@ impl SignedIntent {
 pub struct Voucher {
     pub cumulative_units: String,
     pub signature: String,
-    /// Optional base64-encoded ML-DSA-87 co-signature over the 124-byte `encode_voucher_message`.
+    /// Optional base64-encoded ML-DSA-87 co-signature over the 156-byte `encode_voucher_message`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pq_signature: Option<String>,
 }
@@ -199,13 +206,20 @@ mod tests {
 
     #[test]
     fn voucher_message_layout_matches_anchor_program() {
-        let msg = encode_voucher_message(&[1; 32], &[2; 32], &[3; 32], 0x0102_0304_0506_0708);
-        assert_eq!(msg.len(), 124);
-        assert_eq!(&msg[..20], b"INFERENCE_CHANNEL_V1");
-        assert_eq!(&msg[20..52], &[1; 32]);
-        assert_eq!(&msg[52..84], &[2; 32]);
-        assert_eq!(&msg[84..116], &[3; 32]);
-        assert_eq!(&msg[116..], &[8, 7, 6, 5, 4, 3, 2, 1]);
+        let msg = encode_voucher_message(
+            &[9; 32],
+            &[1; 32],
+            &[2; 32],
+            &[3; 32],
+            0x0102_0304_0506_0708,
+        );
+        assert_eq!(msg.len(), 156);
+        assert_eq!(&msg[..20], b"INFERENCE_CHANNEL_V2");
+        assert_eq!(&msg[20..52], &[9; 32]);
+        assert_eq!(&msg[52..84], &[1; 32]);
+        assert_eq!(&msg[84..116], &[2; 32]);
+        assert_eq!(&msg[116..148], &[3; 32]);
+        assert_eq!(&msg[148..], &[8, 7, 6, 5, 4, 3, 2, 1]);
     }
 
     #[test]

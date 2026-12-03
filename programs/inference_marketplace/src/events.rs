@@ -180,3 +180,10 @@ pub struct PqRootRotated {
     pub epoch: u64,
     pub authority: Address,
 }
+
+#[event]
+#[derive(InitSpace)]
+pub struct ChainGenesisSet {
+    pub chain_genesis: [u8; 32],
+    pub authority: Address,
+}
