@@ -33,6 +33,8 @@ export const ACTIONS = Object.freeze({
   SET_CIRCUIT_BREAKER: 9,
   ROTATE_PQ_ROOT: 10,
   SET_PAUSED: 11,
+  REGISTER_MINT: 12,
+  SET_MINT_ENABLED: 13,
 });
 
 const PREFIX_ACT = Buffer.from("PQG_ACT_V2\0", "ascii");

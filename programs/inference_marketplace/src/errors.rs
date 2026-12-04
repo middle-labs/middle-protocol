@@ -28,7 +28,9 @@ pub enum MarketplaceError {
     InvalidCumulative,
     #[msg("Previous instruction must verify the buyer's exact Ed25519 voucher")]
     InvalidVoucher,
-    #[msg("Expected a legacy SPL mint with six decimals")]
+    #[msg(
+        "Expected a USD-denominated SPL or Token-2022 mint with six decimals and safe extensions"
+    )]
     InvalidMint,
     #[msg("Current protocol fee exceeds the buyer's limit")]
     FeeAboveLimit,
@@ -66,4 +68,6 @@ pub enum MarketplaceError {
     PqLeafAlreadyUsed,
     #[msg("Post-quantum proof buffer is incomplete or invalid")]
     PqProofIncomplete,
+    #[msg("USD mint is not registered or is disabled for new deposits")]
+    MintDisabled,
 }

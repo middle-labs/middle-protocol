@@ -187,3 +187,47 @@ pub struct ChainGenesisSet {
     pub chain_genesis: [u8; 32],
     pub authority: Address,
 }
+
+#[event]
+#[derive(InitSpace)]
+pub struct MintRegistered {
+    pub mint: Address,
+    pub token_program: Address,
+    pub authority: Address,
+}
+
+#[event]
+#[derive(InitSpace)]
+pub struct MintEnabledChanged {
+    pub mint: Address,
+    pub enabled: bool,
+    pub authority: Address,
+}
+
+#[event]
+#[derive(InitSpace)]
+pub struct ProviderPayoutSet {
+    pub provider: Address,
+    pub payout_owner: Address,
+}
+
+#[event]
+#[derive(InitSpace)]
+pub struct ChannelToppedUp {
+    pub buyer: Address,
+    pub provider: Address,
+    pub channel: Address,
+    pub additional_deposit: u64,
+    pub new_deposit: u64,
+    pub new_expires_at: i64,
+}
+
+#[event]
+#[derive(InitSpace)]
+pub struct ChannelClosed {
+    pub buyer: Address,
+    pub provider: Address,
+    pub channel: Address,
+    pub settled: u64,
+    pub refunded: u64,
+}

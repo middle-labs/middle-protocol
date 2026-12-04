@@ -1,18 +1,21 @@
 use anchor_lang::{address, prelude::*};
-use anchor_spl::token::{self, Mint, TokenAccount, TokenCpiExt};
+use anchor_spl::{
+    mint, token,
+    token_interface::{Mint, TokenAccount, TokenInterface},
+};
 
-use super::channels::require_token_destination;
+use super::channels::{cpi_transfer_checked, require_token_destination, validate_usd_mint};
 use super::pq::consume_pq_approval_if_enabled;
 use crate::{
     events::{
         AdminChanged, AdminProposed, ChainGenesisSet, CircuitBreakerChanged, ConfigInitialized,
-        CuratorChanged, FeeScheduled, FeesWithdrawn, GuardianChanged, PausedChanged,
-        TreasuryChanged, TreasuryProposed, VerifierChanged,
+        CuratorChanged, FeeScheduled, FeesWithdrawn, GuardianChanged, MintEnabledChanged,
+        MintRegistered, PausedChanged, TreasuryChanged, TreasuryProposed, VerifierChanged,
     },
     pq_guard::{
         ACTION_ACCEPT_ADMIN, ACTION_APPLY_TREASURY, ACTION_PROPOSE_ADMIN, ACTION_PROPOSE_TREASURY,
-        ACTION_SET_CIRCUIT_BREAKER, ACTION_SET_CURATOR, ACTION_SET_FEE, ACTION_SET_GUARDIAN,
-        ACTION_SET_PAUSED, ACTION_SET_VERIFIER,
+        ACTION_REGISTER_MINT, ACTION_SET_CIRCUIT_BREAKER, ACTION_SET_CURATOR, ACTION_SET_FEE,
+        ACTION_SET_GUARDIAN, ACTION_SET_MINT_ENABLED, ACTION_SET_PAUSED, ACTION_SET_VERIFIER,
     },
     rules::{
         admin_accept_status, can_set_circuit_breaker, can_set_curator, can_set_restriction,
@@ -20,8 +23,8 @@ use crate::{
         is_valid_verifier, schedule_admin_window, schedule_fee, schedule_treasury_at,
         treasury_apply_status, AdminAcceptStatus, TreasuryApplyStatus, MAX_FEE_BPS,
     },
-    state::{GovernanceQueue, CONFIG_VERSION},
-    Config, MarketplaceError, ID, STABLECOIN_DECIMALS,
+    state::{AllowedMint, GovernanceQueue, CONFIG_VERSION},
+    Config, MarketplaceError, ID,
 };
 
 const UPGRADEABLE_LOADER: Address = address!("BPFLoaderUpgradeab1e11111111111111111111111");
@@ -98,11 +101,7 @@ pub(crate) fn initialize(
     );
     require!(fee_bps <= MAX_FEE_BPS, MarketplaceError::InvalidFee);
     require!(chain_genesis != [0; 32], MarketplaceError::InvalidValue);
-    require_eq!(
-        ctx.accounts.mint.decimals(),
-        STABLECOIN_DECIMALS,
-        MarketplaceError::InvalidMint
-    );
+    validate_usd_mint(&ctx.accounts.mint, &ctx.accounts.token_program)?;
 
     let mint = *ctx.accounts.mint.address();
     let config = &mut ctx.accounts.config;
@@ -655,14 +654,97 @@ pub(crate) fn set_circuit_breaker(
     Ok(())
 }
 
-/// Anyone may sweep the fee vault to the treasury's canonical token account. It is never
-/// gated on the pause flag, and a settlement never depends on it.
+/// Registers an additional 6-decimal USD-denominated SPL or Token-2022 mint (strictly safe
+/// extensions only) and creates its protocol fee vault PDA. Admin-CPI only.
+pub(crate) fn register_mint(ctx: &mut Context<RegisterMint>) -> Result<()> {
+    require_cpi_invocation(&ctx.accounts.instructions)?;
+    let authority = *ctx.accounts.authority.address();
+    let mint = *ctx.accounts.mint.address();
+    let token_program = *ctx.accounts.token_program.address();
+    let pq_enabled = {
+        let config = &ctx.accounts.config;
+        require_keys_eq!(authority, config.admin, MarketplaceError::Unauthorized);
+        require_keys_neq!(mint, config.mint, MarketplaceError::InvalidValue);
+        config.pq_guard_enabled
+    };
+    validate_usd_mint(&ctx.accounts.mint, &ctx.accounts.token_program)?;
+    consume_pq_approval_if_enabled(
+        pq_enabled,
+        ctx.remaining_accounts(),
+        ACTION_REGISTER_MINT,
+        &[mint.as_ref(), token_program.as_ref()],
+    )?;
+    let record = &mut ctx.accounts.allowed_mint;
+    record.mint = mint;
+    record.token_program = token_program;
+    record.enabled = true;
+    record.created_at = Clock::get()?.unix_timestamp;
+    record._reserved = [0; 16];
+    let mut event = anchor_lang::FixedVec::<u8, { 8 + MintRegistered::INIT_SPACE }>::new();
+    emit!(
+        MintRegistered {
+            mint,
+            token_program,
+            authority,
+        },
+        &mut event
+    );
+    Ok(())
+}
+
+/// Enables or disables a registered secondary USD mint for new deposits (`open_channel` /
+/// `top_up_channel`). Existing channels in that mint may always still settle, close, and reclaim.
+/// Admin may enable or disable; Guardian may only disable in an emergency.
+pub(crate) fn set_mint_enabled(ctx: &mut Context<SetMintEnabled>, enabled: bool) -> Result<()> {
+    require_cpi_invocation(&ctx.accounts.instructions)?;
+    let authority = *ctx.accounts.authority.address();
+    let mint = ctx.accounts.allowed_mint.mint;
+    let pq_enabled = {
+        let config = &ctx.accounts.config;
+        require!(
+            can_set_restriction(
+                authority.as_array(),
+                config.admin.as_array(),
+                config.guardian.as_array(),
+                !enabled,
+            ),
+            MarketplaceError::Unauthorized
+        );
+        config.pq_guard_enabled
+    };
+    if enabled {
+        let flag = [u8::from(enabled)];
+        consume_pq_approval_if_enabled(
+            pq_enabled,
+            ctx.remaining_accounts(),
+            ACTION_SET_MINT_ENABLED,
+            &[mint.as_ref(), &flag],
+        )?;
+    }
+    ctx.accounts.allowed_mint.enabled = enabled;
+    let mut event = anchor_lang::FixedVec::<u8, { 8 + MintEnabledChanged::INIT_SPACE }>::new();
+    emit!(
+        MintEnabledChanged {
+            mint,
+            enabled,
+            authority,
+        },
+        &mut event
+    );
+    Ok(())
+}
+
+/// Anyone may sweep any initialized fee vault to the treasury's canonical token account.
+/// It is never gated on the pause flag, and a settlement never depends on it.
 pub(crate) fn withdraw_fees(ctx: &mut Context<WithdrawFees>) -> Result<()> {
     let config = &ctx.accounts.config;
+    let mint = *ctx.accounts.mint.address();
+    let token_program_id = *ctx.accounts.token_program.address();
     require_token_destination(
         &ctx.accounts.treasury_tokens,
         &config.treasury,
-        &config.mint,
+        &mint,
+        &token_program_id,
     )?;
     let amount = ctx.accounts.fee_vault.amount();
     if amount == 0 {
@@ -672,14 +754,14 @@ pub(crate) fn withdraw_fees(ctx: &mut Context<WithdrawFees>) -> Result<()> {
     let bump = [ctx.bumps.config];
     let seeds: &[&[u8]] = &[b"config", &bump];
     let signer = &[seeds];
-    ctx.accounts.token_program.transfer_checked(
+    cpi_transfer_checked(
+        &ctx.accounts.token_program,
         &mut ctx.accounts.fee_vault,
         &ctx.accounts.mint,
         &mut ctx.accounts.treasury_tokens,
         &ctx.accounts.config,
         signer,
         amount,
-        STABLECOIN_DECIMALS,
     )?;
     let mut event = anchor_lang::FixedVec::<u8, { 8 + FeesWithdrawn::INIT_SPACE }>::new();
     emit!(FeesWithdrawn { treasury, amount }, &mut event);
@@ -696,10 +778,11 @@ pub struct Initialize {
     pub upgrade_authority: Signer,
     /// CHECK: The handler validates the loader owner, the canonical address and the authority.
     pub program_data: UncheckedAccount,
-    pub mint: Account<Mint>,
-    #[account(init, payer = upgrade_authority, seeds = [b"fees", mint.address().as_ref()], bump, token::mint = mint, token::authority = config)]
-    pub fee_vault: Account<TokenAccount>,
-    pub token_program: Program<Token>,
+    #[account(mint::token_program = token_program)]
+    pub mint: InterfaceAccount<Mint>,
+    #[account(init, payer = upgrade_authority, seeds = [b"fees", mint.address().as_ref()], bump, token::mint = mint, token::authority = config, token::token_program = token_program)]
+    pub fee_vault: InterfaceAccount<TokenAccount>,
+    pub token_program: Interface<TokenInterface>,
     pub system_program: Program<System>,
 }
 
@@ -722,14 +805,42 @@ pub struct ManageProposal {
 }
 
 #[derive(Accounts)]
+pub struct RegisterMint {
+    #[account(seeds = [b"config"], bump)]
+    pub config: BorshAccount<Config>,
+    pub authority: Signer,
+    #[account(mut)]
+    pub payer: Signer,
+    #[account(mint::token_program = token_program)]
+    pub mint: InterfaceAccount<Mint>,
+    #[account(init, payer = payer, space = 8 + AllowedMint::INIT_SPACE, seeds = [b"mint", mint.address().as_ref()], bump)]
+    pub allowed_mint: BorshAccount<AllowedMint>,
+    #[account(init, payer = payer, seeds = [b"fees", mint.address().as_ref()], bump, token::mint = mint, token::authority = config, token::token_program = token_program)]
+    pub fee_vault: InterfaceAccount<TokenAccount>,
+    pub instructions: Sysvar<SysvarInstructions>,
+    pub token_program: Interface<TokenInterface>,
+    pub system_program: Program<System>,
+}
+
+#[derive(Accounts)]
+pub struct SetMintEnabled {
+    #[account(seeds = [b"config"], bump)]
+    pub config: BorshAccount<Config>,
+    pub authority: Signer,
+    #[account(mut, seeds = [b"mint", allowed_mint.mint.as_ref()], bump)]
+    pub allowed_mint: BorshAccount<AllowedMint>,
+    pub instructions: Sysvar<SysvarInstructions>,
+}
+
+#[derive(Accounts)]
 pub struct WithdrawFees {
     #[account(seeds = [b"config"], bump)]
     pub config: BorshAccount<Config>,
-    #[account(address = config.mint)]
-    pub mint: Account<Mint>,
-    #[account(mut, seeds = [b"fees", config.mint.as_ref()], bump, token::mint = mint, token::authority = config)]
-    pub fee_vault: Account<TokenAccount>,
-    #[account(mut, token::mint = mint)]
-    pub treasury_tokens: Account<TokenAccount>,
-    pub token_program: Program<Token>,
+    #[account(mint::token_program = token_program)]
+    pub mint: InterfaceAccount<Mint>,
+    #[account(mut, seeds = [b"fees", mint.address().as_ref()], bump, token::mint = mint, token::authority = config, token::token_program = token_program)]
+    pub fee_vault: InterfaceAccount<TokenAccount>,
+    #[account(mut, token::mint = mint, token::token_program = token_program)]
+    pub treasury_tokens: InterfaceAccount<TokenAccount>,
+    pub token_program: Interface<TokenInterface>,
 }

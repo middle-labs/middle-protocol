@@ -3,9 +3,10 @@
 #![allow(clippy::result_large_err)]
 use anchor_lang::{address, prelude::Address, AccountDeserialize, InstructionData};
 use anchor_spl::token::spl_token as token;
+use anchor_spl::token_interface::spl_token_2022;
 use inference_marketplace::{
-    instruction, voucher_message, Config, GovernanceQueue, LabelDef, MarketplaceError, Provider,
-    ProviderStats, ProviderTrust, ID,
+    instruction, voucher_message, AllowedMint, Config, GovernanceQueue, LabelDef, MarketplaceError,
+    Provider, ProviderPayout, ProviderStats, ProviderTrust, ID,
 };
 use litesvm::{types::TransactionResult, LiteSVM};
 use solana_clock::Clock;
@@ -21,6 +22,7 @@ use spl_associated_token_account_interface::{
 };
 
 pub const TOKEN: Address = address!("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+pub const TOKEN_2022: Address = address!("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
 pub const SYSTEM: Address = address!("11111111111111111111111111111111");
 pub const LOADER: Address = address!("BPFLoaderUpgradeab1e11111111111111111111111");
 pub const INSTRUCTIONS: Address = address!("Sysvar1nstructions1111111111111111111111111");
@@ -87,6 +89,14 @@ pub fn trust_address(provider: &Address) -> Address {
 
 pub fn fee_vault_address(mint: &Address) -> Address {
     pda(&[b"fees", mint.as_ref()])
+}
+
+pub fn allowed_mint_address(mint: &Address) -> Address {
+    pda(&[b"mint", mint.as_ref()])
+}
+
+pub fn payout_address(provider: &Address) -> Address {
+    pda(&[b"payout", provider.as_ref()])
 }
 
 pub fn label_address(name: &[u8; 16]) -> Address {
@@ -197,9 +207,40 @@ pub fn create_token_account(
     mint: Address,
     owner: Address,
 ) -> Address {
-    let create = create_associated_token_account_idempotent(&payer.pubkey(), &owner, &mint, &TOKEN);
+    create_token_account_with_program(svm, payer, mint, owner, TOKEN)
+}
+
+pub fn create_token_account_with_program(
+    svm: &mut LiteSVM,
+    payer: &Keypair,
+    mint: Address,
+    owner: Address,
+    token_program: Address,
+) -> Address {
+    let create =
+        create_associated_token_account_idempotent(&payer.pubkey(), &owner, &mint, &token_program);
     send(svm, payer, &[], &[create]).unwrap();
-    get_associated_token_address_with_program_id(&owner, &mint, &TOKEN)
+    get_associated_token_address_with_program_id(&owner, &mint, &token_program)
+}
+
+pub fn mint_tokens_with_program(
+    svm: &mut LiteSVM,
+    authority: &Keypair,
+    mint: Address,
+    dest: Address,
+    amount: u64,
+    token_program: Address,
+) {
+    let ix = spl_token_2022::instruction::mint_to(
+        &token_program,
+        &mint,
+        &dest,
+        &authority.pubkey(),
+        &[],
+        amount,
+    )
+    .unwrap();
+    send(svm, authority, &[], &[ix]).unwrap();
 }
 
 pub fn proof_for_genesis(
@@ -531,6 +572,7 @@ impl Market {
                 write(vault),
                 read(TOKEN),
                 read(SYSTEM),
+                read(allowed_mint_address(&self.mint)),
             ],
         )
     }
@@ -548,6 +590,7 @@ impl Market {
                 read(TOKEN),
                 write(self.provider_stats),
                 read(self.governance),
+                read(payout_address(&self.provider.pubkey())),
             ],
         )
     }
@@ -584,7 +627,17 @@ impl Market {
 
     pub fn balance(&self, account: Address) -> u64 {
         let data = self.svm.get_account(&account).expect("token account").data;
-        token::state::Account::unpack(&data).unwrap().amount
+        u64::from_le_bytes(data[64..72].try_into().unwrap())
+    }
+
+    pub fn allowed_mint_state(&self, mint: &Address) -> Option<AllowedMint> {
+        let data = self.data(&allowed_mint_address(mint))?;
+        Some(AllowedMint::try_deserialize(&mut data.as_slice()).unwrap())
+    }
+
+    pub fn payout_state(&self, provider: &Address) -> Option<ProviderPayout> {
+        let data = self.data(&payout_address(provider))?;
+        Some(ProviderPayout::try_deserialize(&mut data.as_slice()).unwrap())
     }
 
     pub fn clock(&mut self, now: i64) {

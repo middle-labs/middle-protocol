@@ -4,7 +4,7 @@ use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -76,7 +76,7 @@ pub struct KeypairWallet {
     channel_id_key: [u8; 32],
     incarnation: [u8; 32],
     settled: u64,
-    deposit: u64,
+    deposit: Arc<AtomicU64>,
     pq_signer: Option<crate::pq_voucher::PqVoucherSigner>,
 }
 
@@ -177,9 +177,13 @@ impl KeypairWallet {
             channel_id_key,
             incarnation,
             settled,
-            deposit,
+            deposit: Arc::new(AtomicU64::new(deposit)),
             pq_signer,
         })
+    }
+
+    pub fn deposit_handle(&self) -> Arc<AtomicU64> {
+        self.deposit.clone()
     }
 
     pub fn with_pq_signer(
@@ -203,7 +207,8 @@ impl BuyerWallet for KeypairWallet {
     }
 
     fn sign_voucher(&self, cumulative_units: u64) -> Result<[u8; 64], String> {
-        if cumulative_units <= self.settled || cumulative_units > self.deposit {
+        let deposit = self.deposit.load(Ordering::Acquire);
+        if cumulative_units <= self.settled || cumulative_units > deposit {
             return Err("Voucher exceeds channel funds".into());
         }
         let msg = encode_voucher_message(
@@ -233,7 +238,8 @@ impl BuyerWallet for KeypairWallet {
     }
 
     fn sign_voucher_pq(&self, cumulative_units: u64) -> Result<Option<String>, String> {
-        if cumulative_units <= self.settled || cumulative_units > self.deposit {
+        let deposit = self.deposit.load(Ordering::Acquire);
+        if cumulative_units <= self.settled || cumulative_units > deposit {
             return Err("Voucher exceeds channel funds".into());
         }
         let Some(signer) = &self.pq_signer else {
@@ -1661,6 +1667,24 @@ pub async fn load_buyer_session(opts: BuyerBootstrapOptions) -> Result<Arc<Route
         state.deposit,
     )
     .map_err(|e| e.to_string())?;
+    let deposit_handle = wallet.deposit_handle();
+    {
+        let rpc_bg = rpc.clone();
+        let channel_bg = opts.channel.clone();
+        let manifest_bg = manifest.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(30));
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                if let Ok((_, _, _, fresh)) =
+                    rpc_bg.fetch_paid_context(&channel_bg, &manifest_bg).await
+                {
+                    let _ = deposit_handle.fetch_max(fresh.deposit, Ordering::Release);
+                }
+            }
+        });
+    }
 
     let starting = opts.cumulative_units.unwrap_or(state.settled);
     if starting < state.settled || starting > state.deposit {

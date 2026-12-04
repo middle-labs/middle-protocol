@@ -7,12 +7,13 @@ pub mod receipt;
 pub mod wire;
 
 pub use chain_types::{
-    account_discriminator, check_admission, check_channel, check_labels, config_pda,
-    decode_anchor_account, find_program_address, governance_pda, label_pda, parse_label_name,
-    parse_label_policy, printable, provider_pda, read_trust, stats_pda, trust_pda, Channel, Config,
-    GovernanceQueue, Grant, LabelCheckVerdict, LabelDef, LabelGrantView, Provider, ProviderInfo,
-    ProviderStats, ProviderTrust, TrustView, UnmetLabel, LABEL_MEANING_LEN, LABEL_NAME_LEN,
-    MAX_GRANTS, MAX_LABELS, REDEMPTION_BUFFER_SECS, SYSTEM_PROGRAM_ID,
+    account_discriminator, allowed_mint_pda, check_admission, check_channel, check_labels,
+    config_pda, decode_anchor_account, find_program_address, governance_pda, label_pda,
+    parse_label_name, parse_label_policy, printable, provider_payout_pda, provider_pda, read_trust,
+    stats_pda, trust_pda, AllowedMint, Channel, Config, GovernanceQueue, Grant, LabelCheckVerdict,
+    LabelDef, LabelGrantView, Provider, ProviderInfo, ProviderPayout, ProviderStats, ProviderTrust,
+    TrustView, UnmetLabel, LABEL_MEANING_LEN, LABEL_NAME_LEN, MAX_GRANTS, MAX_LABELS,
+    REDEMPTION_BUFFER_SECS, SYSTEM_PROGRAM_ID,
 };
 pub use manifest::{
     charge_for, decode_manifest, decode_quote, encode_quote, hash_manifest,

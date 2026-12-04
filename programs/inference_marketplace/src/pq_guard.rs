@@ -40,6 +40,8 @@ pub const ACTION_ACCEPT_ADMIN: u8 = 8;
 pub const ACTION_SET_CIRCUIT_BREAKER: u8 = 9;
 pub const ACTION_ROTATE_PQ_ROOT: u8 = 10;
 pub const ACTION_SET_PAUSED: u8 = 11;
+pub const ACTION_REGISTER_MINT: u8 = 12;
+pub const ACTION_SET_MINT_ENABLED: u8 = 13;
 
 pub const fn is_valid_tree_height(tree_height: u8) -> bool {
     tree_height >= 1 && tree_height <= PQ_MAX_TREE_HEIGHT

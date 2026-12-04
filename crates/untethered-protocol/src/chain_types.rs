@@ -89,6 +89,14 @@ pub fn stats_pda(program_id: &[u8; 32], provider: &[u8; 32]) -> [u8; 32] {
     find_program_address(&[b"stats", provider], program_id).0
 }
 
+pub fn allowed_mint_pda(program_id: &[u8; 32], mint: &[u8; 32]) -> [u8; 32] {
+    find_program_address(&[b"mint", mint], program_id).0
+}
+
+pub fn provider_payout_pda(program_id: &[u8; 32], provider: &[u8; 32]) -> [u8; 32] {
+    find_program_address(&[b"payout", provider], program_id).0
+}
+
 pub fn label_pda(program_id: &[u8; 32], name: &str) -> Result<[u8; 32], ProtocolError> {
     parse_label_name(name)?;
     let mut padded = [0u8; LABEL_NAME_LEN];
@@ -216,6 +224,23 @@ pub struct ProviderStats {
     pub ban_count: u32,
     pub last_ban_at: i64,
     pub _reserved: [u8; 32],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, BorshDeserialize)]
+pub struct AllowedMint {
+    pub mint: [u8; 32],
+    pub token_program: [u8; 32],
+    pub enabled: bool,
+    pub created_at: i64,
+    pub _reserved: [u8; 16],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, BorshDeserialize)]
+pub struct ProviderPayout {
+    pub provider: [u8; 32],
+    pub payout_owner: [u8; 32],
+    pub updated_at: i64,
+    pub _reserved: [u8; 16],
 }
 
 pub fn check_admission(
