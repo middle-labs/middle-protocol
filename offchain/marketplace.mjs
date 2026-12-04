@@ -3,13 +3,15 @@ import { createReadStream } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import {
-  address, getAddressDecoder, getAddressEncoder, getProgramDerivedAddress, getPublicKeyFromAddress,
+  AccountRole, address, getAddressDecoder, getAddressEncoder, getProgramDerivedAddress, getPublicKeyFromAddress,
   isOffCurveAddress, signBytes, verifySignature,
 } from '@solana/kit';
 
 export const SYSTEM = '11111111111111111111111111111111';
 export const TOKEN = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+export const TOKEN_2022 = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
 export const ATA = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
+export const MEMO_PROGRAM = 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr';
 export const UPGRADE_LOADER = 'BPFLoaderUpgradeab1e11111111111111111111111';
 export const INSTRUCTIONS = 'Sysvar1nstructions1111111111111111111111111';
 export const ED25519 = 'Ed25519SigVerify111111111111111111111111111';
@@ -90,12 +92,38 @@ export const channelPda = (program, buyer, sequence) =>
 export const vaultPda = (program, channel) => pda(program, 'vault', addressBytes(channel));
 /** The program-owned token account that collects every settlement fee until `withdraw_fees` sweeps it. */
 export const feeVaultPda = (program, mint) => pda(program, 'fees', addressBytes(mint));
-export const tokenAccount = (owner, mint) =>
-  pda(ATA, addressBytes(owner), addressBytes(TOKEN), addressBytes(mint));
+export const allowedMintPda = (program, mint) => pda(program, 'mint', addressBytes(mint));
+export const providerPayoutPda = (program, provider) => pda(program, 'payout', addressBytes(provider));
+export const tokenAccount = (owner, mint, tokenProgram = TOKEN) =>
+  pda(ATA, addressBytes(owner), addressBytes(tokenProgram), addressBytes(mint));
 export const programDataPda = (program) => pda(UPGRADE_LOADER, addressBytes(program));
 export const trustPda = (program, provider) => pda(program, 'trust', addressBytes(provider));
 export const statsPda = (program, provider) => pda(program, 'stats', addressBytes(provider));
 export const labelPda = (program, name) => pda(program, 'label', textBytes(parseLabelName(name), LABEL_NAME_LENGTH));
+
+export async function detectTokenProgram(rpc, mint) {
+  const { value } = await rpc.getAccountInfo(address(mint), { commitment: 'finalized', encoding: 'base64' })
+    .send({ abortSignal: AbortSignal.timeout(6_000) });
+  if (!value || (value.owner !== TOKEN && value.owner !== TOKEN_2022)) {
+    throw new Error(`Mint ${mint} is not owned by SPL Token or Token-2022`);
+  }
+  return value.owner;
+}
+
+export async function fetchPayoutOwner(program, provider) {
+  const record = await fetchOwned(program, 'providerPayout', await providerPayoutPda(program.address, provider), true);
+  return record?.payoutOwner && record.payoutOwner !== SYSTEM ? record.payoutOwner : provider;
+}
+
+export function memoInstruction(text, signers = []) {
+  const raw = Buffer.from(String(text), 'utf8');
+  if (raw.length === 0 || raw.length > 566) throw new Error('Memo must be 1..=566 UTF-8 bytes');
+  return {
+    programAddress: address(MEMO_PROGRAM),
+    accounts: signers.map((signer) => ({ address: address(signer), role: AccountRole.READONLY_SIGNER })),
+    data: raw,
+  };
+}
 
 export function chainGenesisBytes(chainGenesis) {
   const raw = typeof chainGenesis === 'string'
@@ -523,7 +551,7 @@ export function decodeLabelHistory(program, trustAddress, transactions, vocabula
 export const buildInstruction = (program, method, args, accounts) =>
   program.methods[method](...args).accountsStrict(accounts).instruction();
 
-export async function initializeInstruction(program, { upgradeAuthority, admin, treasury, guardian, verifier, feeBps, mint, chainGenesis }) {
+export async function initializeInstruction(program, { upgradeAuthority, admin, treasury, guardian, verifier, feeBps, mint, chainGenesis, tokenProgram = TOKEN }) {
   return buildInstruction(program, 'initialize', [admin, treasury, guardian, verifier, feeBps, Array.from(chainGenesisBytes(chainGenesis))], {
     config: await configPda(program.address),
     governance: await governancePda(program.address),
@@ -531,8 +559,31 @@ export async function initializeInstruction(program, { upgradeAuthority, admin, 
     programData: await programDataPda(program.address),
     mint,
     feeVault: await feeVaultPda(program.address, mint),
-    tokenProgram: TOKEN,
+    tokenProgram,
     systemProgram: SYSTEM,
+  });
+}
+
+export async function registerMintInstruction(program, { authority, payer = authority, mint, tokenProgram = TOKEN }) {
+  return buildInstruction(program, 'registerMint', [], {
+    config: await configPda(program.address),
+    authority,
+    payer,
+    mint,
+    allowedMint: await allowedMintPda(program.address, mint),
+    feeVault: await feeVaultPda(program.address, mint),
+    instructions: INSTRUCTIONS,
+    tokenProgram,
+    systemProgram: SYSTEM,
+  });
+}
+
+export async function setMintEnabledInstruction(program, { authority, mint, enabled }) {
+  return buildInstruction(program, 'setMintEnabled', [enabled], {
+    config: await configPda(program.address),
+    authority,
+    allowedMint: await allowedMintPda(program.address, mint),
+    instructions: INSTRUCTIONS,
   });
 }
 
@@ -611,11 +662,11 @@ export async function setCircuitBreakerInstruction(program, { authority, maxChan
   });
 }
 
-/** Anyone may sweep the fee vault. The treasury's token account must exist when it lands. */
-export async function withdrawFeesInstruction(program, { mint, treasury }) {
+/** Anyone may sweep any initialized fee vault. The treasury's token account must exist when it lands. */
+export async function withdrawFeesInstruction(program, { mint, treasury, tokenProgram = TOKEN }) {
   return buildInstruction(program, 'withdrawFees', [], {
     config: await configPda(program.address), mint, feeVault: await feeVaultPda(program.address, mint),
-    treasuryTokens: await tokenAccount(treasury, mint), tokenProgram: TOKEN,
+    treasuryTokens: await tokenAccount(treasury, mint, tokenProgram), tokenProgram,
   });
 }
 
@@ -686,13 +737,54 @@ export async function setProviderBannedInstruction(program, { authority, provide
   });
 }
 
-export async function settleInstruction(program, { channel, state, cumulative }) {
+export async function setProviderPayoutInstruction(program, { provider, payoutOwner }) {
+  return buildInstruction(program, 'setProviderPayout', [payoutOwner], {
+    config: await configPda(program.address),
+    provider,
+    providerRecord: await providerPda(program.address, provider),
+    providerPayout: await providerPayoutPda(program.address, provider),
+    systemProgram: SYSTEM,
+  });
+}
+
+export async function topUpChannelInstruction(program, { buyer, channel, state, additionalDeposit, newExpiresAt, tokenProgram = TOKEN }) {
+  return buildInstruction(program, 'topUpChannel', [additionalDeposit, newExpiresAt], {
+    config: await configPda(program.address),
+    buyer,
+    providerRecord: await providerPda(program.address, state.provider),
+    channel,
+    mint: state.mint,
+    buyerTokens: await tokenAccount(buyer, state.mint, tokenProgram),
+    channelVault: await vaultPda(program.address, channel),
+    tokenProgram,
+    allowedMint: await allowedMintPda(program.address, state.mint),
+  });
+}
+
+export async function settleInstruction(program, { channel, state, cumulative, payoutOwner = state.provider, tokenProgram = TOKEN }) {
   return buildInstruction(program, 'settle', [cumulative], {
     channel, mint: state.mint, channelVault: await vaultPda(program.address, channel),
-    providerTokens: await tokenAccount(state.provider, state.mint),
+    providerTokens: await tokenAccount(payoutOwner, state.mint, tokenProgram),
     feeVault: await feeVaultPda(program.address, state.mint),
-    instructions: INSTRUCTIONS, tokenProgram: TOKEN, providerStats: await statsPda(program.address, state.provider),
+    instructions: INSTRUCTIONS, tokenProgram, providerStats: await statsPda(program.address, state.provider),
     governance: await governancePda(program.address),
+    providerPayout: await providerPayoutPda(program.address, state.provider),
+  });
+}
+
+export async function closeChannelInstruction(program, { channel, state, cumulative, payoutOwner = state.provider, tokenProgram = TOKEN }) {
+  return buildInstruction(program, 'closeChannel', [cumulative], {
+    channel,
+    buyer: state.buyer,
+    provider: state.provider,
+    mint: state.mint,
+    channelVault: await vaultPda(program.address, channel),
+    buyerTokens: await tokenAccount(state.buyer, state.mint, tokenProgram),
+    providerTokens: await tokenAccount(payoutOwner, state.mint, tokenProgram),
+    feeVault: await feeVaultPda(program.address, state.mint),
+    tokenProgram,
+    providerStats: await statsPda(program.address, state.provider),
+    providerPayout: await providerPayoutPda(program.address, state.provider),
   });
 }
 

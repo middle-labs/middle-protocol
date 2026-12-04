@@ -47,7 +47,7 @@ async function channelOpen(buyer, amount) {
   const data = Buffer.alloc(98);
   createHash('sha256').update('global:open_channel').digest().copy(data, 0, 0, 8);
   data.writeBigUInt64LE(amount, 48);
-  const accounts = Array.from({ length: 10 }, () => ({ address: buyer, role: AccountRole.READONLY }));
+  const accounts = Array.from({ length: 11 }, () => ({ address: buyer, role: AccountRole.READONLY }));
   accounts[1].role = AccountRole.WRITABLE_SIGNER;
   accounts[5].address = mint;
   accounts[6] = { address: buyerTokens, role: AccountRole.WRITABLE };
@@ -515,6 +515,8 @@ test('settle-rings enforces Ed25519 adjacency immediately before settle and shie
         { address: provider, role: AccountRole.READONLY },
         { address: SPL_TOKEN_PROGRAM_ID, role: AccountRole.READONLY },
         { address: provider, role: AccountRole.WRITABLE },
+        { address: provider, role: AccountRole.READONLY },
+        { address: provider, role: AccountRole.READONLY },
       ],
     };
     const voucherInstruction = {

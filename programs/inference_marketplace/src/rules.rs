@@ -189,6 +189,58 @@ pub(crate) fn check_and_record_inflow(
     Some((start, next_used))
 }
 
+/// Enforces `max_channel_deposit` against the channel's unsettled vault exposure
+/// (`new_deposit - current_settled`) and counts `additional_deposit` against the rolling inflow cap.
+/// Returns `(new_deposit, window_started_at, window_inflow_used)` on success.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn check_and_record_top_up(
+    now: i64,
+    current_deposit: u64,
+    current_settled: u64,
+    additional_deposit: u64,
+    max_channel_deposit: u64,
+    window_inflow_cap: u64,
+    window_duration_secs: i64,
+    window_started_at: i64,
+    window_inflow_used: u64,
+) -> Option<(u64, i64, u64)> {
+    let new_deposit = current_deposit.checked_add(additional_deposit)?;
+    let unsettled = new_deposit.checked_sub(current_settled)?;
+    if max_channel_deposit != 0 && unsettled > max_channel_deposit {
+        return None;
+    }
+    if additional_deposit == 0 || window_inflow_cap == 0 || window_duration_secs <= 0 {
+        return Some((new_deposit, window_started_at, window_inflow_used));
+    }
+    let reset = window_started_at == 0
+        || now
+            .checked_sub(window_started_at)
+            .is_some_and(|elapsed| elapsed >= window_duration_secs);
+    let (start, used) = if reset {
+        (now, 0)
+    } else {
+        (window_started_at, window_inflow_used)
+    };
+    let next_used = used.checked_add(additional_deposit)?;
+    if next_used > window_inflow_cap {
+        return None;
+    }
+    Some((new_deposit, start, next_used))
+}
+
+/// Validates a rolling channel top-up deadline: cannot shorten the existing deadline,
+/// and cannot extend past `now + max_seconds`.
+pub(crate) fn is_valid_top_up_deadline(
+    now: i64,
+    current_expires_at: i64,
+    new_expires_at: i64,
+    max_seconds: i64,
+) -> bool {
+    now < current_expires_at
+        && new_expires_at >= current_expires_at
+        && is_valid_deadline(now, new_expires_at, max_seconds)
+}
+
 pub(crate) fn can_set_restriction(
     authority: &[u8; 32],
     admin: &[u8; 32],

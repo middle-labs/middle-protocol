@@ -13,16 +13,17 @@ mod voucher_format;
 
 pub use errors::MarketplaceError;
 pub use events::{
-    AdminChanged, AdminProposed, ChainGenesisSet, ChannelSettled, CircuitBreakerChanged,
-    ConfigInitialized, CuratorChanged, FeeScheduled, FeesWithdrawn, GuardianChanged, LabelCleared,
-    LabelDefined, LabelGranted, PausedChanged, PqActionApproved, PqGuardInitialized, PqRootRotated,
-    ProviderBanChanged, ProviderInfoSet, TreasuryChanged, TreasuryProposed, VerifierChanged,
+    AdminChanged, AdminProposed, ChainGenesisSet, ChannelClosed, ChannelSettled, ChannelToppedUp,
+    CircuitBreakerChanged, ConfigInitialized, CuratorChanged, FeeScheduled, FeesWithdrawn,
+    GuardianChanged, LabelCleared, LabelDefined, LabelGranted, MintEnabledChanged, MintRegistered,
+    PausedChanged, PqActionApproved, PqGuardInitialized, PqRootRotated, ProviderBanChanged,
+    ProviderInfoSet, ProviderPayoutSet, TreasuryChanged, TreasuryProposed, VerifierChanged,
 };
 pub use instructions::*;
 pub use state::{
-    BuyerSequence, Channel, Config, GovernanceQueue, Grant, LabelDef, PqGuard, Provider,
-    ProviderInfo, ProviderStats, ProviderTrust, CONFIG_VERSION, LABEL_MEANING_LEN, LABEL_NAME_LEN,
-    MAX_GRANTS, MAX_LABELS,
+    AllowedMint, BuyerSequence, Channel, Config, GovernanceQueue, Grant, LabelDef, PqGuard,
+    Provider, ProviderInfo, ProviderPayout, ProviderStats, ProviderTrust, CONFIG_VERSION,
+    LABEL_MEANING_LEN, LABEL_NAME_LEN, MAX_GRANTS, MAX_LABELS,
 };
 pub use voucher::voucher_message;
 
@@ -115,6 +116,14 @@ pub mod inference_marketplace {
         )
     }
 
+    pub fn register_mint(ctx: &mut Context<RegisterMint>) -> Result<()> {
+        instructions::governance::register_mint(ctx)
+    }
+
+    pub fn set_mint_enabled(ctx: &mut Context<SetMintEnabled>, enabled: bool) -> Result<()> {
+        instructions::governance::set_mint_enabled(ctx, enabled)
+    }
+
     pub fn withdraw_fees(ctx: &mut Context<WithdrawFees>) -> Result<()> {
         instructions::governance::withdraw_fees(ctx)
     }
@@ -139,6 +148,13 @@ pub mod inference_marketplace {
         manifest_hash: [u8; 32],
     ) -> Result<()> {
         instructions::providers::set_provider_manifest(ctx, manifest_hash)
+    }
+
+    pub fn set_provider_payout(
+        ctx: &mut Context<SetProviderPayout>,
+        payout_owner: Address,
+    ) -> Result<()> {
+        instructions::providers::set_provider_payout(ctx, payout_owner)
     }
 
     pub fn attest_provider(
@@ -201,8 +217,20 @@ pub mod inference_marketplace {
         )
     }
 
+    pub fn top_up_channel(
+        ctx: &mut Context<TopUpChannel>,
+        additional_deposit: u64,
+        new_expires_at: i64,
+    ) -> Result<()> {
+        instructions::channels::top_up_channel(ctx, additional_deposit, new_expires_at)
+    }
+
     pub fn settle(ctx: &mut Context<Settle>, cumulative: u64) -> Result<()> {
         instructions::channels::settle(ctx, cumulative)
+    }
+
+    pub fn close_channel(ctx: &mut Context<CloseChannel>, cumulative: u64) -> Result<()> {
+        instructions::channels::close_channel(ctx, cumulative)
     }
 
     pub fn reclaim(ctx: &mut Context<Reclaim>) -> Result<()> {

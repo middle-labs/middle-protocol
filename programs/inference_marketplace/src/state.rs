@@ -230,6 +230,30 @@ impl ProviderStats {
     }
 }
 
+/// Companion PDA (`seeds = [b"mint", mint.as_ref()]`) allowlisting additional 6-decimal
+/// USD-denominated SPL or Token-2022 mints alongside canonical `Config.mint` (USDC).
+#[account(borsh)]
+#[derive(InitSpace)]
+pub struct AllowedMint {
+    pub mint: Address,
+    pub token_program: Address,
+    pub enabled: bool,
+    pub created_at: i64,
+    pub _reserved: [u8; 16],
+}
+
+/// Companion PDA (`seeds = [b"payout", provider.as_ref()]`) separating a provider's
+/// settlement payout wallet (e.g. cold vault or upstream rolling-credit deposit address)
+/// from its hot operational signing identity (`Provider.provider`).
+#[account(borsh)]
+#[derive(InitSpace)]
+pub struct ProviderPayout {
+    pub provider: Address,
+    pub payout_owner: Address,
+    pub updated_at: i64,
+    pub _reserved: [u8; 16],
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

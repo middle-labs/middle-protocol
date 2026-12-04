@@ -13,20 +13,22 @@ import { parseArgs } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { stdin, stderr, stdout } from 'node:process';
 import {
-  DEVNET_USDC, MAINNET_USDC, SYSTEM, TOKEN, acceptAdminInstruction, applyTreasuryInstruction,
-  auditGovernanceState, buildInstruction, buyerPda, channelPda, checkAdmission, checkChannel,
-  checkLabelWindow, clearLabelInstruction, configPda, countedView, decodeLabelHistory,
-  decodeProgramData, defineLabelInstruction, exportInstructionsForMultisig, feeVaultPda,
-  fetchLabelHistory, fetchOwned, fetchPaidContext, fetchStats, fetchTrust, fetchVocabulary,
-  governancePda, hashFile, initializeInstruction, isoTime, isRestManifest, listProviders,
-  loadManifest, parseExpiryDate, parseLabelName, parseLabelPolicy, policyVerdict, programDataPda,
-  proposeAdminInstruction, proposeTreasuryInstruction, providerPda, readVoucher,
-  registerProviderInstruction, requireLabelInstruction, resolveLabels, sameHash,
-  setChainGenesisInstruction, setCircuitBreakerInstruction, setCuratorInstruction, setFeeInstruction, setGuardianInstruction,
-  setLabelInstruction, setPausedInstruction, setProviderBannedInstruction,
-  setProviderInfoInstruction, setVerifierInstruction, settleInstruction, signVoucher, statedView,
-  tokenAccount, units, unixNow, vaultPda, verifyVoucher, voucherInstruction,
-  withdrawFeesInstruction,
+  DEVNET_USDC, MAINNET_USDC, SYSTEM, TOKEN, acceptAdminInstruction, allowedMintPda,
+  applyTreasuryInstruction, auditGovernanceState, buildInstruction, buyerPda, channelPda,
+  checkAdmission, checkChannel, checkLabelWindow, clearLabelInstruction, closeChannelInstruction,
+  configPda, countedView, decodeLabelHistory, decodeProgramData, defineLabelInstruction,
+  detectTokenProgram, exportInstructionsForMultisig, feeVaultPda, fetchLabelHistory, fetchOwned,
+  fetchPaidContext, fetchPayoutOwner, fetchStats, fetchTrust, fetchVocabulary, governancePda,
+  hashFile, initializeInstruction, isoTime, isRestManifest, listProviders, loadManifest,
+  memoInstruction, parseExpiryDate, parseLabelName, parseLabelPolicy, policyVerdict,
+  programDataPda, proposeAdminInstruction, proposeTreasuryInstruction, providerPda, readVoucher,
+  registerMintInstruction, registerProviderInstruction, requireLabelInstruction, resolveLabels,
+  sameHash, setChainGenesisInstruction, setCircuitBreakerInstruction, setCuratorInstruction,
+  setFeeInstruction, setGuardianInstruction, setLabelInstruction, setMintEnabledInstruction,
+  setPausedInstruction, setProviderBannedInstruction, setProviderInfoInstruction,
+  setProviderPayoutInstruction, setVerifierInstruction, settleInstruction, signVoucher, statedView,
+  tokenAccount, topUpChannelInstruction, units, unixNow, vaultPda, verifyVoucher,
+  voucherInstruction, withdrawFeesInstruction,
 } from './marketplace.mjs';
 
 const DEFAULT_IDL = fileURLToPath(new URL('../target/idl/inference_marketplace.json', import.meta.url));
@@ -40,6 +42,7 @@ const options = Object.fromEntries([
   'expected-upgrade-authority', 'expected-admin', 'expected-guardian', 'expected-treasury',
   'expected-verifier', 'expected-curator', 'to-shielded', 'ephemeral-wallet', 'ephemeral-out',
   'gas-lamports', 'gas-fee-payer-wallet', 'payments', 'audit-file', 'out',
+  'payout', 'memo', 'enabled', 'provider-wallet',
 ].map((name) => [name, { type: 'string' }]));
 options.send = { type: 'boolean' };
 options.void = { type: 'boolean' };
@@ -69,8 +72,13 @@ const usage = `Untethered Router
   propose-admin --admin VAULT_PDA | --cancel [--authority VAULT_PDA --export-tx]  (48h timelock, 7d accept window)
   accept-admin [--authority VAULT_PDA --export-tx]  (upgrade authority does not move with it)
   set-chain-genesis [--authority VAULT_PDA --export-tx]  (write-once migration to pin cluster genesis hash)
+  register-mint --mint ADDRESS [--authority VAULT_PDA --payer EXECUTOR --export-tx]  (allowlist 6-decimal USD SPL or Token-2022 mint)
+  set-mint-enabled --mint ADDRESS --enabled true|false [--authority VAULT_PDA --export-tx]
   set-circuit-breaker --max-deposit UNITS --window-cap UNITS --window-secs SECONDS [--authority VAULT_PDA --export-tx]
-  withdraw-fees  (anyone; sweeps the fee vault to the treasury's token account)
+  withdraw-fees [--mint ADDRESS]  (anyone; sweeps the fee vault to the treasury's token account)
+  set-payout --payout ADDRESS  (provider: route settlements to an external wallet, e.g. cold vault or Lyber deposit address)
+  top-up --channel ADDRESS [--amount BASE_UNITS] [--ttl SECONDS]  (buyer: roll deposit and/or extend deadline)
+  close-channel --channel ADDRESS --amount BASE_UNITS --provider-wallet FILE  (cooperative early settle + refund)
   set-curator --curator VAULT_PDA [--void] | --disable [--authority VAULT_PDA --export-tx]
   define-label --name NAME --meaning TEXT [--authority VAULT_PDA --payer EXECUTOR --export-tx]
   labels
@@ -304,17 +312,19 @@ async function buildOpen(program, wallet, values, manifest, config) {
   const ttl = units(values.ttl ?? '3600', 'Channel lifetime');
   if (ttl <= 60n || ttl > 604800n) throw new Error('Channel lifetime must be 61 to 604800 seconds');
   const expiresAt = unixNow() + ttl;
-  const buyerTokens = await tokenAccount(buyer, config.mint);
+  const mint = values.mint ? address(values.mint) : config.mint;
+  const tokenProgram = await detectTokenProgram(program.provider.rpc, mint);
+  const buyerTokens = await tokenAccount(buyer, mint, tokenProgram);
   const feeBps = config.feeActivatesAt !== 0n && config.feeActivatesAt <= unixNow()
     ? config.pendingFeeBps : config.feeBps;
   const openArgs = [sequence, Array.from(channelId), deposit, expiresAt, feeBps, Array.from(manifest.hash)];
   const open = await buildInstruction(program, 'openChannel', openArgs, {
     config: await configPda(program.address), buyer, buyerSequence, providerRecord, channel,
-    mint: config.mint, buyerTokens, channelVault: await vaultPda(program.address, channel),
-    tokenProgram: TOKEN, systemProgram: SYSTEM,
+    mint, buyerTokens, channelVault: await vaultPda(program.address, channel),
+    tokenProgram, systemProgram: SYSTEM, allowedMint: await allowedMintPda(program.address, mint),
   });
   return { open, guards, channel, deposit, summary: {
-    channel, provider: manifest.provider, mint: config.mint, deposit, expiresAt, feeBps,
+    channel, provider: manifest.provider, mint, tokenProgram, deposit, expiresAt, feeBps,
     ...(values['require-labels'] !== undefined && { requireLabels: parseLabelPolicy(values['require-labels']) }),
     ...(isRestManifest(manifest) && {
       privacyTier: manifest.privacy.tier, prices: manifest.prices, minimumCharge: manifest.minimumCharge,
@@ -322,9 +332,9 @@ async function buildOpen(program, wallet, values, manifest, config) {
   } };
 }
 
-async function getOrCreateAta(wallet, owner, mint) {
+async function getOrCreateAta(wallet, owner, mint, tokenProgram = TOKEN) {
   return getCreateAssociatedTokenIdempotentInstruction({
-    payer: wallet, ata: await tokenAccount(owner, mint), owner, mint,
+    payer: wallet, ata: await tokenAccount(owner, mint, tokenProgram), owner, mint, tokenProgram,
   });
 }
 
@@ -838,11 +848,43 @@ async function run(command, values, program, wallet, keyBytes) {
     }), { authority, maxChannelDeposit, windowInflowCap, windowDurationSecs }, [], authority);
     return;
   }
+  if (command === 'register-mint') {
+    const authority = values.authority ? address(values.authority) : config.admin;
+    if (authority !== config.admin) throw new Error('Use the admin authority');
+    const mint = address(required(values, 'mint'));
+    const tokenProgram = await detectTokenProgram(program.provider.rpc, mint);
+    await submit(await registerMintInstruction(program, {
+      authority, payer: effectivePayer, mint, tokenProgram,
+    }), { authority, payer: effectivePayer, mint, tokenProgram }, [], authority);
+    return;
+  }
+  if (command === 'set-mint-enabled') {
+    const enabledRaw = required(values, 'enabled').toLowerCase();
+    if (enabledRaw !== 'true' && enabledRaw !== 'false') {
+      throw new Error('--enabled must be true or false');
+    }
+    const enabled = enabledRaw === 'true';
+    const authority = values.authority
+      ? address(values.authority)
+      : (enabled ? config.admin : config.guardian);
+    const mint = address(required(values, 'mint'));
+    await submit(await setMintEnabledInstruction(program, { authority, mint, enabled }),
+      { authority, mint, enabled }, [], authority);
+    return;
+  }
+  if (command === 'set-payout') {
+    const payoutOwner = address(required(values, 'payout'));
+    await submit(await setProviderPayoutInstruction(program, { provider: walletAddress, payoutOwner }),
+      { provider: walletAddress, payoutOwner });
+    return;
+  }
   if (command === 'withdraw-fees') {
-    const { treasury, mint } = config;
-    await submit(await withdrawFeesInstruction(program, { mint, treasury }),
-      { treasury, mint, feeVault: await feeVaultPda(program.address, mint) },
-      [await getOrCreateAta(wallet, treasury, mint)]);
+    const { treasury } = config;
+    const mint = values.mint ? address(values.mint) : config.mint;
+    const tokenProgram = await detectTokenProgram(program.provider.rpc, mint);
+    await submit(await withdrawFeesInstruction(program, { mint, treasury, tokenProgram }),
+      { treasury, mint, tokenProgram, feeVault: await feeVaultPda(program.address, mint) },
+      [await getOrCreateAta(wallet, treasury, mint, tokenProgram)]);
     return;
   }
   if (command === 'withdraw-fees-rings') {
@@ -979,11 +1021,61 @@ async function run(command, values, program, wallet, keyBytes) {
 
   const state = await fetchOwned(program, 'channel', channel);
   const { mint, buyer, provider } = state;
+  const tokenProgram = await detectTokenProgram(program.provider.rpc, mint);
   const channelVault = await vaultPda(program.address, channel);
+  if (command === 'top-up') {
+    if (walletAddress !== buyer) throw new Error('Sign top-up with the channel buyer wallet');
+    const additionalDeposit = values.amount !== undefined ? units(values.amount, 'Top-up amount') : 0n;
+    const newExpiresAt = values.ttl !== undefined
+      ? unixNow() + units(values.ttl, 'Channel lifetime')
+      : state.expiresAt;
+    if (additionalDeposit === 0n && newExpiresAt <= state.expiresAt) {
+      throw new Error('Pass --amount and/or a longer --ttl');
+    }
+    await submit(await topUpChannelInstruction(program, {
+      buyer, channel, state, additionalDeposit, newExpiresAt, tokenProgram,
+    }), { channel, buyer, mint, tokenProgram, additionalDeposit, newExpiresAt });
+    return;
+  }
+  if (command === 'close-channel') {
+    if (walletAddress !== buyer) throw new Error('Sign close-channel with the channel buyer wallet');
+    const cumulative = units(required(values, 'amount'), 'Cumulative amount');
+    const providerCtx = await loadKeypairFile(required(values, 'provider-wallet'), 'provider');
+    try {
+      if (providerCtx.signer.address !== provider) {
+        throw new Error('--provider-wallet does not match channel.provider');
+      }
+      const payoutOwner = await fetchPayoutOwner(program, provider);
+      const closeIx = await closeChannelInstruction(program, {
+        channel, state, cumulative, payoutOwner, tokenProgram,
+      });
+      const instructions = [
+        await getOrCreateAta(wallet, buyer, mint, tokenProgram),
+        await getOrCreateAta(wallet, payoutOwner, mint, tokenProgram),
+        closeIx,
+      ];
+      const rpc = program.provider.rpc;
+      const network = await getNetwork(program);
+      stderr.write(json({ action: command, channel, buyer, provider, payoutOwner, mint, tokenProgram, cumulative, network }) + '\n');
+      const { value: lifetime } = await rpc.getLatestBlockhash({ commitment: 'confirmed' })
+        .send({ abortSignal: AbortSignal.timeout(8_000) });
+      const ready = setTransactionMessageLifetimeUsingBlockhash(
+        lifetime,
+        setTransactionMessageFeePayer(wallet.address, appendTransactionMessageInstructions(instructions, createTransactionMessage({ version: 0 }))),
+      );
+      const transaction = compileTransaction(ready);
+      const simulation = await simulate(rpc, transaction);
+      const signature = values.send ? await sendFinalized(rpc, [wallet, providerCtx.signer], transaction) : undefined;
+      output({ simulated: true, unitsConsumed: simulation.unitsConsumed, signature });
+    } finally {
+      providerCtx.keyBytes.fill(0);
+    }
+    return;
+  }
   if (command === 'reclaim') {
-    const buyerTokens = await tokenAccount(buyer, mint);
-    await mutate('reclaim', [], { channel, mint, channelVault, buyer, buyerTokens, tokenProgram: TOKEN },
-      { channel, buyer, mint }, [await getOrCreateAta(wallet, buyer, mint)]);
+    const buyerTokens = await tokenAccount(buyer, mint, tokenProgram);
+    await mutate('reclaim', [], { channel, mint, channelVault, buyer, buyerTokens, tokenProgram },
+      { channel, buyer, mint, tokenProgram }, [await getOrCreateAta(wallet, buyer, mint, tokenProgram)]);
     return;
   }
   if (command === 'reclaim-rings') {
@@ -1044,33 +1136,40 @@ async function run(command, values, program, wallet, keyBytes) {
   const { cumulative, signature } = readVoucher(voucher);
   const network = await getNetwork(program);
   if (!await verifyVoucher(network, program.address, channel, state, cumulative, signature)) throw new Error('Invalid voucher signature');
+  const payoutOwner = await fetchPayoutOwner(program, provider);
   if (command === 'settle-rings') {
     const { prepareRingsSettle, settlementNetProviderAmount } = await import('./rings.mjs');
     if (walletAddress !== provider) throw new Error('Sign settle-rings with the provider wallet');
+    if (payoutOwner !== provider) throw new Error('settle-rings requires payoutOwner == provider');
     const { rings, genesisHash } = await connectVerifiedRings(program, values, config);
     const { provider: netProviderAmount, fee } = settlementNetProviderAmount(state.settled, cumulative, state.feeBps);
     if (netProviderAmount === 0n) throw new Error('Net provider payout is zero; use plain settle');
     const recipient = values['to-shielded'] ?? provider;
-    const settleIx = await settleInstruction(program, { channel, state, cumulative });
+    const settleIx = await settleInstruction(program, { channel, state, cumulative, payoutOwner, tokenProgram });
     const vIx = voucherInstruction(network, program.address, channel, state, cumulative, signature);
     const transaction = await prepareRingsSettle({
       rings, feePayer: walletAddress, provider, recipient, programAddress: program.address,
       cumulative, netProviderAmount, voucherInstruction: vIx, settleInstruction: settleIx,
-      setupInstructions: [await getOrCreateAta(wallet, provider, mint)],
+      setupInstructions: [await getOrCreateAta(wallet, payoutOwner, mint, tokenProgram)],
     });
     const simulation = await simulate(program.provider.rpc, transaction);
     stderr.write(json({
-      action: command, channel, provider, mint, cumulative, netProviderAmount, fee, recipient, network: genesisHash,
+      action: command, channel, provider, payoutOwner, mint, cumulative, netProviderAmount, fee, recipient, network: genesisHash,
     }) + '\n');
     const txSig = values.send ? await sendFinalized(program.provider.rpc, wallet, transaction) : undefined;
     output({ simulated: true, unitsConsumed: simulation.unitsConsumed, netProviderAmount, fee, signature: txSig });
     return;
   }
-  await submit(await settleInstruction(program, { channel, state, cumulative }),
-    { channel, provider, mint, cumulative }, [
-      await getOrCreateAta(wallet, provider, mint),
-      voucherInstruction(network, program.address, channel, state, cumulative, signature),
-    ]);
+  const settleInstructions = [
+    await getOrCreateAta(wallet, payoutOwner, mint, tokenProgram),
+    voucherInstruction(network, program.address, channel, state, cumulative, signature),
+    await settleInstruction(program, { channel, state, cumulative, payoutOwner, tokenProgram }),
+    ...(values.memo ? [memoInstruction(values.memo, [walletAddress])] : []),
+  ];
+  await execute(program, values, {
+    action: command, channel, provider, payoutOwner, mint, tokenProgram, cumulative,
+    ...(values.memo ? { memo: values.memo } : {}),
+  }, settleInstructions);
 }
 
 main().catch((error) => {

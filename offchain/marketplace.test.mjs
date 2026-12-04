@@ -11,17 +11,20 @@ import { AccountRole, generateKeyPairSigner, getAddressEncoder, getBase58Decoder
 import { AnchorProvider, Program } from '@anchor-lang/core';
 import { openVoucherStore, authorize } from './authorizer.mjs';
 import {
-  INSTRUCTIONS, SYSTEM, TOKEN, UPGRADE_LOADER, acceptAdminInstruction, applyTreasuryInstruction,
-  auditGovernanceState, checkChannel, checkLabelWindow, checkLabels, clearLabelInstruction, configPda,
-  countedView, decodeLabelHistory, decodeProgramData, defineLabelInstruction, exportInstructionsForMultisig,
-  feeVaultPda, fetchStats, fetchTrust, fetchVocabulary, governancePda, hashFile, isRestManifest, isoTime,
-  labelPda, listProviders, loadManifest, parseExpiryDate, parseLabelPolicy, policyVerdict, pda, printable,
-  proposeAdminInstruction, proposeTreasuryInstruction, providerPda, readStats, readTrust, readVoucher,
-  registerProviderInstruction, requireLabelInstruction, sameHash, setChainGenesisInstruction, setCircuitBreakerInstruction,
-  setCuratorInstruction, setFeeInstruction, setGuardianInstruction, setLabelInstruction, setPausedInstruction,
-  setProviderBannedInstruction, setProviderInfoInstruction, setVerifierInstruction, settleInstruction,
-  signVoucher, statedView, statsPda, tokenAccount, trustPda, units, vaultPda, verifyVoucher,
-  voucherInstruction, voucherMessage, withdrawFeesInstruction,
+  INSTRUCTIONS, SYSTEM, TOKEN, TOKEN_2022, UPGRADE_LOADER, acceptAdminInstruction, allowedMintPda,
+  applyTreasuryInstruction, auditGovernanceState, checkChannel, checkLabelWindow, checkLabels,
+  clearLabelInstruction, closeChannelInstruction, configPda, countedView, decodeLabelHistory,
+  decodeProgramData, defineLabelInstruction, exportInstructionsForMultisig, feeVaultPda, fetchStats,
+  fetchTrust, fetchVocabulary, governancePda, hashFile, isRestManifest, isoTime, labelPda,
+  listProviders, loadManifest, parseExpiryDate, parseLabelPolicy, policyVerdict, pda, printable,
+  proposeAdminInstruction, proposeTreasuryInstruction, providerPayoutPda, providerPda, readStats,
+  readTrust, readVoucher, registerMintInstruction, registerProviderInstruction,
+  requireLabelInstruction, resolveLabels, sameHash, setChainGenesisInstruction,
+  setCircuitBreakerInstruction, setCuratorInstruction, setFeeInstruction, setGuardianInstruction,
+  setLabelInstruction, setMintEnabledInstruction, setPausedInstruction, setProviderBannedInstruction,
+  setProviderInfoInstruction, setProviderPayoutInstruction, setVerifierInstruction, settleInstruction,
+  signVoucher, statedView, statsPda, tokenAccount, topUpChannelInstruction, trustPda, units, vaultPda,
+  verifyVoucher, voucherInstruction, voucherMessage, withdrawFeesInstruction,
 } from './marketplace.mjs';
 
 async function fixture() {
@@ -220,17 +223,19 @@ test('generated Anchor v2 accounts and instruction wire layout match the client'
   const provider = new AnchorProvider('http://127.0.0.1:8899', wallet);
   const program = new Program(idl, provider);
   assert.deepEqual(Object.keys(program.account).sort(), [
-    'buyerSequence', 'channel', 'config', 'governanceQueue', 'labelDef', 'pqGuard', 'provider', 'providerStats', 'providerTrust',
+    'allowedMint', 'buyerSequence', 'channel', 'config', 'governanceQueue', 'labelDef', 'pqGuard',
+    'provider', 'providerPayout', 'providerStats', 'providerTrust',
   ]);
   for (const name of [
     'setCurator', 'defineLabel', 'setLabel', 'clearLabel', 'setProviderInfo', 'requireLabel',
     'proposeTreasury', 'applyTreasury', 'setCircuitBreaker',
     'initPqGuard', 'initPqProof', 'appendPqProofChunk', 'verifyPqAction', 'rotatePqRoot',
+    'registerMint', 'setMintEnabled', 'setProviderPayout', 'topUpChannel', 'closeChannel',
   ]) {
     assert.equal(typeof program.methods[name], 'function', name);
   }
   const open = idl.instructions.find(({ name }) => name === 'open_channel');
-  assert.equal(open.accounts.length, 10);
+  assert.equal(open.accounts.length, 11);
   assert.deepEqual(open.args.map(({ name }) => name),
     ['sequence', 'channel_id', 'deposit', 'expires_at', 'max_fee_bps', 'expected_manifest_hash']);
   const amount = 300000n;
@@ -583,18 +588,41 @@ test('the instruction builders match the generated interface: accounts, flags an
     [provider, record, SYSTEM, stats], 8 + 32);
   check(await setProviderBannedInstruction(real, { authority: admin, provider, banned: true }), 'set_provider_banned',
     [config, admin, record, stats, INSTRUCTIONS], 8 + 1);
-  // Settlement names the fee vault and no treasury account.
-  const state = { mint, provider };
+  // Settlement names the fee vault, provider_payout PDA, and no treasury account.
+  const state = { buyer: payer, mint, provider };
   const feeVault = await feeVaultPda(program, mint);
+  const payoutPda = await providerPayoutPda(program, provider);
+  const allowedMint = await allowedMintPda(program, mint);
   const settle = await settleInstruction(real, { channel: channelKey, state, cumulative: 700n });
   check(settle, 'settle', [
     channelKey, mint, await vaultPda(program, channelKey), await tokenAccount(provider, mint),
-    feeVault, INSTRUCTIONS, TOKEN, stats, governance,
+    feeVault, INSTRUCTIONS, TOKEN, stats, governance, payoutPda,
   ], 8 + 8);
   const treasuryTokens = await tokenAccount(treasury, mint);
   assert.ok(!settle.accounts.some(({ address }) => address === treasury || address === treasuryTokens));
   assert.deepEqual(idl.instructions.find(({ name }) => name === 'settle').accounts.map(({ name }) => name),
-    ['channel', 'mint', 'channel_vault', 'provider_tokens', 'fee_vault', 'instructions', 'token_program', 'provider_stats', 'governance']);
+    ['channel', 'mint', 'channel_vault', 'provider_tokens', 'fee_vault', 'instructions', 'token_program', 'provider_stats', 'governance', 'provider_payout']);
+
+  // Provider payout, rolling top-up, cooperative close, and Token-2022 USD mint registry.
+  check(await setProviderPayoutInstruction(real, { provider, payoutOwner: curator }), 'set_provider_payout',
+    [config, provider, record, payoutPda, SYSTEM], 8 + 32);
+  check(await topUpChannelInstruction(real, {
+    buyer: payer, channel: channelKey, state, additionalDeposit: 500n, newExpiresAt: 10_000n, tokenProgram: TOKEN_2022,
+  }), 'top_up_channel', [
+    config, payer, record, channelKey, mint, await tokenAccount(payer, mint, TOKEN_2022),
+    await vaultPda(program, channelKey), TOKEN_2022, allowedMint,
+  ], 8 + 8 + 8);
+  check(await closeChannelInstruction(real, {
+    channel: channelKey, state, cumulative: 700n, payoutOwner: curator, tokenProgram: TOKEN_2022,
+  }), 'close_channel', [
+    channelKey, payer, provider, mint, await vaultPda(program, channelKey),
+    await tokenAccount(payer, mint, TOKEN_2022), await tokenAccount(curator, mint, TOKEN_2022),
+    feeVault, TOKEN_2022, stats, payoutPda,
+  ], 8 + 8);
+  check(await registerMintInstruction(real, { authority: admin, payer, mint, tokenProgram: TOKEN_2022 }), 'register_mint',
+    [config, admin, payer, mint, allowedMint, feeVault, INSTRUCTIONS, TOKEN_2022, SYSTEM], 8);
+  check(await setMintEnabledInstruction(real, { authority: admin, mint, enabled: false }), 'set_mint_enabled',
+    [config, admin, allowedMint, INSTRUCTIONS], 8 + 1);
 
   // Role rotation, timelocked treasury & admin handover, chain genesis pin, circuit breaker, and fee sweep.
   check(await setChainGenesisInstruction(real, {
@@ -636,9 +664,9 @@ test('the instruction builders match the generated interface: accounts, flags an
   assert.equal(exported.instructions.length, 1);
   assert.equal(exported.instructions[0].dataBase64, Buffer.from(propose.data).toString('base64'));
 
-  // open_channel keeps its ten accounts and its 98 data bytes, and the guard's discriminator matches the rings pin.
+  // open_channel has eleven accounts (including allowed_mint) and 98 data bytes, and the guard's discriminator matches the rings pin.
   const open = idl.instructions.find((item) => item.name === 'open_channel');
-  assert.equal(open.accounts.length, 10);
+  assert.equal(open.accounts.length, 11);
   assert.deepEqual(open.discriminator, [...createHash('sha256').update('global:open_channel').digest().subarray(0, 8)]);
   assert.deepEqual(idl.instructions.find((item) => item.name === 'require_label').discriminator,
     [...createHash('sha256').update('global:require_label').digest().subarray(0, 8)]);

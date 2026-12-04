@@ -751,7 +751,7 @@ function checkAmount(amount) {
 function checkChannelOpen(instruction, programAddress, buyer, buyerTokens, mint, amount) {
   const { accounts, data } = instruction;
   if (instruction.programAddress !== address(programAddress) ||
-      accounts.length !== 10 ||
+      accounts.length !== 11 ||
       accounts[1].address !== buyer || accounts[1].role !== AccountRole.WRITABLE_SIGNER ||
       accounts[5].address !== mint ||
       accounts[6].address !== buyerTokens || accounts[6].role !== AccountRole.WRITABLE ||
@@ -788,7 +788,7 @@ function checkReclaimInstruction(instruction, programAddress, buyer, buyerTokens
 function checkSettleInstruction(instruction, programAddress, providerTokens, mint, cumulative) {
   const { accounts, data } = instruction;
   if (instruction.programAddress !== address(programAddress) ||
-      accounts.length !== 8 ||
+      accounts.length !== 10 ||
       accounts[1].address !== mint ||
       accounts[3].address !== providerTokens || accounts[3].role !== AccountRole.WRITABLE ||
       accounts[6].address !== SPL_TOKEN_PROGRAM_ID ||

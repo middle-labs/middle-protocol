@@ -18,13 +18,14 @@ use crate::{
     },
     rules::{
         admin_accept_status, can_reclaim_channel, can_set_circuit_breaker, can_set_curator,
-        can_set_restriction, check_and_record_inflow, fee_at, is_current_attestation,
-        is_current_grant, is_free_slot, is_jurisdiction, is_label_name, is_meaning, is_text,
-        is_valid_admin, is_valid_circuit_breaker, is_valid_cumulative, is_valid_curator,
-        is_valid_deadline, is_valid_guardian, is_valid_verifier, is_website, schedule_admin_window,
-        schedule_fee, schedule_treasury_at, settlement_amounts, treasury_apply_status,
-        AdminAcceptStatus, TreasuryApplyStatus, ADMIN_ACCEPT_WINDOW_SECONDS, ADMIN_DELAY_SECONDS,
-        FEE_DELAY_SECONDS, MAX_FEE_BPS, MAX_WINDOW_DURATION_SECONDS, TREASURY_DELAY_SECONDS,
+        can_set_restriction, check_and_record_inflow, check_and_record_top_up, fee_at,
+        is_current_attestation, is_current_grant, is_free_slot, is_jurisdiction, is_label_name,
+        is_meaning, is_text, is_valid_admin, is_valid_circuit_breaker, is_valid_cumulative,
+        is_valid_curator, is_valid_deadline, is_valid_guardian, is_valid_top_up_deadline,
+        is_valid_verifier, is_website, schedule_admin_window, schedule_fee, schedule_treasury_at,
+        settlement_amounts, treasury_apply_status, AdminAcceptStatus, TreasuryApplyStatus,
+        ADMIN_ACCEPT_WINDOW_SECONDS, ADMIN_DELAY_SECONDS, FEE_DELAY_SECONDS, MAX_FEE_BPS,
+        MAX_WINDOW_DURATION_SECONDS, TREASURY_DELAY_SECONDS,
     },
     state::{
         BuyerSequence, Config, Grant, Provider, ProviderInfo, ProviderStats, ProviderTrust,
@@ -1360,4 +1361,53 @@ fn proof_pq_wots_digits_and_checksum_invariants() {
         (u16::from(digits[64]) << 8) | (u16::from(digits[65]) << 4) | u16::from(digits[66]);
     assert_eq!(encoded_csum, sum);
     assert_eq!(digits.len(), WOTS_LEN);
+}
+
+#[kani::proof]
+fn proof_rolling_top_up_preserves_exposure_cap_and_deadline_bounds() {
+    let now: i64 = kani::any();
+    let current_deposit: u64 = kani::any();
+    let current_settled: u64 = kani::any();
+    let additional_deposit: u64 = kani::any();
+    let max_channel_deposit: u64 = kani::any();
+    let window_inflow_cap: u64 = kani::any();
+    let window_duration_secs: i64 = kani::any();
+    let window_started_at: i64 = kani::any();
+    let window_inflow_used: u64 = kani::any();
+
+    kani::assume(current_settled <= current_deposit);
+
+    if let Some((new_deposit, next_start, next_used)) = check_and_record_top_up(
+        now,
+        current_deposit,
+        current_settled,
+        additional_deposit,
+        max_channel_deposit,
+        window_inflow_cap,
+        window_duration_secs,
+        window_started_at,
+        window_inflow_used,
+    ) {
+        assert_eq!(new_deposit, current_deposit + additional_deposit);
+        assert!(new_deposit >= current_settled);
+        let unsettled = new_deposit - current_settled;
+        if max_channel_deposit != 0 {
+            assert!(unsettled <= max_channel_deposit);
+        }
+        if additional_deposit > 0 && window_inflow_cap != 0 && window_duration_secs > 0 {
+            assert!(next_used <= window_inflow_cap);
+            assert!(next_used >= additional_deposit);
+            assert!(next_start == now || next_start == window_started_at);
+        }
+    }
+
+    let current_expires_at: i64 = kani::any();
+    let new_expires_at: i64 = kani::any();
+    let max_seconds: i64 = kani::any();
+    if is_valid_top_up_deadline(now, current_expires_at, new_expires_at, max_seconds) {
+        assert!(now < current_expires_at);
+        assert!(new_expires_at >= current_expires_at);
+        assert!(new_expires_at > now);
+        assert!(new_expires_at - now <= max_seconds);
+    }
 }

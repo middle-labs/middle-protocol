@@ -2,9 +2,9 @@ use anchor_lang::prelude::*;
 
 use super::governance::require_cpi_invocation;
 use crate::{
-    events::ProviderBanChanged,
+    events::{ProviderBanChanged, ProviderPayoutSet},
     rules::{can_set_restriction, is_valid_deadline},
-    Config, MarketplaceError, Provider, ProviderStats,
+    Config, MarketplaceError, Provider, ProviderPayout, ProviderStats, ID,
 };
 
 const MAX_ATTESTATION_SECONDS: i64 = 24 * 60 * 60;
@@ -32,6 +32,35 @@ pub(crate) fn set_provider_manifest(
     let record = &mut ctx.accounts.provider_record;
     record.manifest_hash = manifest_hash;
     record.revoke_attestation();
+    Ok(())
+}
+
+/// Designates (or updates) a provider's settlement payout owner (e.g., cold multisig vault or
+/// upstream rolling-credit deposit address such as Lyber). Setting `payout_owner = provider`
+/// resets payouts back to the provider's own ATA.
+pub(crate) fn set_provider_payout(
+    ctx: &mut Context<SetProviderPayout>,
+    payout_owner: Address,
+) -> Result<()> {
+    let config = &ctx.accounts.config;
+    require!(
+        payout_owner != Address::default() && payout_owner != ID && payout_owner != config.treasury,
+        MarketplaceError::InvalidValue
+    );
+    let provider = *ctx.accounts.provider.address();
+    let payout = &mut ctx.accounts.provider_payout;
+    payout.provider = provider;
+    payout.payout_owner = payout_owner;
+    payout.updated_at = Clock::get()?.unix_timestamp;
+    payout._reserved = [0; 16];
+    let mut event = anchor_lang::FixedVec::<u8, { 8 + ProviderPayoutSet::INIT_SPACE }>::new();
+    emit!(
+        ProviderPayoutSet {
+            provider,
+            payout_owner,
+        },
+        &mut event
+    );
     Ok(())
 }
 
@@ -120,6 +149,19 @@ pub struct SetProviderManifest {
     pub provider: Signer,
     #[account(mut, seeds = [b"provider", provider.address().as_ref()], bump)]
     pub provider_record: BorshAccount<Provider>,
+}
+
+#[derive(Accounts)]
+pub struct SetProviderPayout {
+    #[account(seeds = [b"config"], bump)]
+    pub config: BorshAccount<Config>,
+    #[account(mut)]
+    pub provider: Signer,
+    #[account(seeds = [b"provider", provider.address().as_ref()], bump)]
+    pub provider_record: BorshAccount<Provider>,
+    #[account(init_if_needed, payer = provider, space = 8 + ProviderPayout::INIT_SPACE, seeds = [b"payout", provider.address().as_ref()], bump)]
+    pub provider_payout: BorshAccount<ProviderPayout>,
+    pub system_program: Program<System>,
 }
 
 #[derive(Accounts)]
