@@ -16,9 +16,11 @@ use axum::response::Response;
 use axum::Router;
 use base64::engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD as BASE64URL};
 use base64::Engine;
+use bytes::Bytes;
 use ed25519_dalek::SigningKey;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use tokio::sync::mpsc;
 use untethered_nitro::client::{
     attested_http_request_with_evidence, AttestedEndpointConfig, AttestedHttpRequest,
 };
@@ -35,6 +37,7 @@ use untethered_protocol::{
     hash_manifest, intent_bytes, parse_label_policy, parse_solana_address, parse_u64_decimal,
     sign_ed25519, LabelCheckVerdict, PrivacyPolicy, RouteManifest, SignedIntent, SpendIntent,
     Voucher, CUMULATIVE_HEADER, PAID_PATHS, ROUTER_RELEASE_PATH, ROUTER_START_PATH,
+    ROUTER_STREAM_PATH,
 };
 use url::Url;
 use uuid::Uuid;
@@ -46,6 +49,7 @@ use crate::chain::{
     ChainError, SolanaRpcClient, TrustGate, TrustReader,
 };
 use crate::payment_http::{matches_token, validate_secret_token};
+use crate::service::ChannelBody;
 
 const RECONCILE: &str = "Reconcile before retrying";
 const MAX_BRIDGE_BODY: usize = 1_048_576;
@@ -386,6 +390,22 @@ impl ReceiptLogWriter {
     }
 }
 
+pub struct UpstreamStreamResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub chunks: mpsc::Receiver<Result<Bytes, String>>,
+    pub attestation: Option<TransportAttestation>,
+}
+
+impl UpstreamStreamResponse {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
 pub trait BuyerTransport: Send + Sync {
     fn send<'a>(
         &'a self,
@@ -394,6 +414,16 @@ pub trait BuyerTransport: Send + Sync {
         headers: Vec<(String, String)>,
         body: Vec<u8>,
     ) -> Pin<Box<dyn Future<Output = Result<UpstreamResponse, String>> + Send + 'a>>;
+
+    fn send_stream<'a>(
+        &'a self,
+        _method: &'a str,
+        _path: &'a str,
+        _headers: Vec<(String, String)>,
+        _body: Vec<u8>,
+    ) -> Pin<Box<dyn Future<Output = Result<UpstreamStreamResponse, String>> + Send + 'a>> {
+        Box::pin(async { Err("streaming_unsupported".into()) })
+    }
 }
 
 /// Native in-process AWS Nitro attested TLS 1.3 transport (zero Python, zero subprocesses).
@@ -754,6 +784,94 @@ impl BuyerTransport for ZdeBuyerTransport {
                 }),
                 verified_trust_receipt: None,
                 verified_tee_quote: None,
+            })
+        })
+    }
+
+    fn send_stream<'a>(
+        &'a self,
+        method: &'a str,
+        path: &'a str,
+        headers: Vec<(String, String)>,
+        body: Vec<u8>,
+    ) -> Pin<Box<dyn Future<Output = Result<UpstreamStreamResponse, String>> + Send + 'a>> {
+        let method = method.to_string();
+        let path = path.to_string();
+        Box::pin(async move {
+            if !path.starts_with('/') || path.starts_with("//") {
+                return Err("Request path must be origin-relative".into());
+            }
+            let target = self
+                .endpoint
+                .join(&path)
+                .map_err(|_| "Invalid target path".to_string())?;
+            if target.origin() != self.endpoint.origin()
+                || !target.username().is_empty()
+                || target.password().is_some()
+            {
+                return Err("Request is outside approved ZDE endpoint".into());
+            }
+            let http_method =
+                reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
+            let mut req = self.http.request(http_method, target);
+            for (k, v) in headers {
+                req = req.header(k, v);
+            }
+            if !body.is_empty() {
+                req = req.body(body);
+            }
+            let mut resp = req.send().await.map_err(|e| e.without_url().to_string())?;
+            let status = resp.status().as_u16();
+            let mut out_headers = Vec::new();
+            for (k, v) in resp.headers() {
+                let lower = k.as_str().to_ascii_lowercase();
+                if matches!(
+                    lower.as_str(),
+                    "content-length" | "content-encoding" | "transfer-encoding"
+                ) {
+                    continue;
+                }
+                if let Ok(val) = v.to_str() {
+                    out_headers.push((lower, val.to_string()));
+                }
+            }
+            let (tx, rx) = mpsc::channel::<Result<Bytes, String>>(64);
+            tokio::spawn(async move {
+                let mut total: usize = 0;
+                loop {
+                    match resp.chunk().await {
+                        Ok(Some(chunk)) => {
+                            total = total.saturating_add(chunk.len());
+                            if total > MAX_ZDE_RESPONSE_BYTES {
+                                let _ = tx
+                                    .send(Err("Upstream response exceeds maximum size".into()))
+                                    .await;
+                                return;
+                            }
+                            if tx.send(Ok(chunk)).await.is_err() {
+                                return;
+                            }
+                        }
+                        Ok(None) => return,
+                        Err(e) => {
+                            let _ = tx.send(Err(e.without_url().to_string())).await;
+                            return;
+                        }
+                    }
+                }
+            });
+            let tls_peer_key_sha256 = self
+                .last_tls_peer_key_sha256
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            Ok(UpstreamStreamResponse {
+                status,
+                headers: out_headers,
+                chunks: rx,
+                attestation: Some(TransportAttestation::Zde {
+                    tls_peer_key_sha256,
+                }),
             })
         })
     }
@@ -1445,6 +1563,419 @@ impl RouterSession {
         Ok(())
     }
 
+    /// Attempts zero-buffer live SSE streaming via `POST /v1/router/stream` for
+    /// streaming `/v1/chat/completions` requests on ZDE providers.
+    /// Returns `Ok(Some(Response))` when live streaming is active, or `Ok(None)`
+    /// when the provider does not support `/v1/router/stream` (`404`/`405`) or
+    /// streaming is unavailable, so the caller cleanly falls back to `handle_request`.
+    pub async fn try_handle_stream_request(
+        self: &Arc<Self>,
+        method: &str,
+        path: &str,
+        body: &[u8],
+        bridge_active_flag: Arc<AtomicBool>,
+    ) -> Option<Response> {
+        let path_only = path.split('?').next().unwrap_or(path);
+        if method != "POST" || path_only != "/v1/chat/completions" {
+            return None;
+        }
+        let Ok(payload) = serde_json::from_slice::<Value>(body) else {
+            return None;
+        };
+        if payload.get("stream") != Some(&Value::Bool(true)) {
+            return None;
+        }
+        if payload
+            .get("tools")
+            .and_then(Value::as_array)
+            .is_some_and(|t| !t.is_empty())
+        {
+            return None;
+        }
+        if !matches!(self.manifest.privacy, PrivacyPolicy::Zde(_)) {
+            return None;
+        }
+        {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if st.halted {
+                return None;
+            }
+        }
+        if self
+            .busy
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return None;
+        }
+        struct OwnedBusyGuard {
+            session: Arc<RouterSession>,
+            bridge_active: Arc<AtomicBool>,
+            release_bridge_on_drop: bool,
+        }
+        impl Drop for OwnedBusyGuard {
+            fn drop(&mut self) {
+                self.session.busy.store(false, Ordering::SeqCst);
+                if self.release_bridge_on_drop {
+                    self.bridge_active.store(false, Ordering::SeqCst);
+                }
+            }
+        }
+        let mut busy_guard = OwnedBusyGuard {
+            session: self.clone(),
+            bridge_active: bridge_active_flag,
+            release_bridge_on_drop: false,
+        };
+
+        if let Some(gate) = &self.trust {
+            if gate.check().await.is_some() {
+                return None;
+            }
+        }
+
+        let initial_position = {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.position.clone()
+        };
+        let baseline = initial_position.accepted;
+        let first = baseline.checked_add(self.minimum_charge)?;
+        let intent = SpendIntent {
+            network: self.network.clone(),
+            program: self.program.clone(),
+            channel: self.channel.clone(),
+            manifest_hash: self.manifest_hash.clone(),
+            nonce: Uuid::new_v4().to_string(),
+            path: path_only.to_string(),
+            baseline: baseline.to_string(),
+            max_charge: self.max_charge_units.to_string(),
+            expires_at: unix_now_ms() + 120_000,
+        };
+        let ibytes = intent_bytes(&intent).ok()?;
+        let sig_intent = self.wallet.sign_intent(&ibytes).ok()?;
+        let mut signed_position = initial_position.clone();
+        if signed_position.sign(first, self.max_charge_units).is_err() {
+            return None;
+        }
+        let first_sig = self.wallet.sign_voucher(first).ok()?;
+        let (pq_public_key, pq_salt) = match self.wallet.pq_channel_metadata() {
+            Some((pk, salt)) => (Some(pk), Some(salt)),
+            None => (None, None),
+        };
+        let intent_pq_sig = self.wallet.sign_intent_pq(&ibytes).ok()?;
+        let first_pq_sig = self.wallet.sign_voucher_pq(first).ok()?;
+        let signed_intent = SignedIntent {
+            network: intent.network,
+            program: intent.program,
+            channel: intent.channel,
+            manifest_hash: intent.manifest_hash,
+            nonce: intent.nonce.clone(),
+            path: intent.path,
+            baseline: intent.baseline,
+            max_charge: intent.max_charge,
+            expires_at: intent.expires_at,
+            signature: BASE64.encode(sig_intent),
+            pq_public_key,
+            pq_salt,
+            pq_signature: intent_pq_sig,
+        };
+        let start_voucher = Voucher {
+            cumulative_units: first.to_string(),
+            signature: BASE64.encode(first_sig),
+            pq_signature: first_pq_sig,
+        };
+        let start_body = serde_json::to_vec(&json!({
+            "intent": signed_intent,
+            "voucher": start_voucher,
+            "payload": payload,
+        }))
+        .ok()?;
+
+        let mut stream_resp = match self
+            .transport
+            .send_stream(
+                "POST",
+                ROUTER_STREAM_PATH,
+                vec![
+                    ("content-type".into(), "application/json".into()),
+                    ("accept".into(), "text/event-stream".into()),
+                ],
+                start_body,
+            )
+            .await
+        {
+            Ok(r) => r,
+            Err(_) => return None,
+        };
+
+        // Graceful zero-interruption fallback when talking to an older provider image
+        // that does not expose /v1/router/stream yet (returns 404/405 without committing).
+        if matches!(stream_resp.status, 404 | 405)
+            && stream_resp.header(CUMULATIVE_HEADER).is_none()
+        {
+            return None;
+        }
+
+        // Provider accepted or processed our signed voucher; persist exposure now.
+        {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.position = signed_position.clone();
+        }
+
+        let is_sse = stream_resp.status == 200
+            && stream_resp
+                .header("content-type")
+                .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
+        let recorded = stream_resp
+            .header(CUMULATIVE_HEADER)
+            .and_then(|v| parse_u64_decimal(v).ok());
+
+        if !is_sse || recorded != Some(first) {
+            let mut diverged_recoverable = false;
+            if let Some(rec) = recorded {
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if st.position.observe(rec).is_err() {
+                    st.halted = true;
+                } else if stream_resp.status == 409 && rec != first {
+                    diverged_recoverable = true;
+                }
+            }
+            if diverged_recoverable {
+                // Provider advanced cumulative state; let handle_request retry cleanly on the new baseline.
+                return None;
+            }
+            busy_guard.release_bridge_on_drop = true;
+            return Some(
+                Response::builder()
+                    .status(if stream_resp.status >= 400 {
+                        stream_resp.status
+                    } else {
+                        502
+                    })
+                    .header("content-type", "application/json")
+                    .header("cache-control", "no-store")
+                    .body(Body::from(
+                        failure_response(502, "Private inference stream failed", path_only).body,
+                    ))
+                    .unwrap(),
+            );
+        }
+
+        let mut position = signed_position;
+        if position.observe(first).is_err() {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.halted = true;
+            busy_guard.release_bridge_on_drop = true;
+            return Some(
+                Response::builder()
+                    .status(409)
+                    .header("content-type", "application/json")
+                    .header("cache-control", "no-store")
+                    .body(Body::from(failure_response(409, RECONCILE, path_only).body))
+                    .unwrap(),
+            );
+        }
+        {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.position = position.clone();
+        }
+
+        // Transfer bridge active-slot ownership into the background stream task.
+        busy_guard.release_bridge_on_drop = true;
+        let (out_tx, out_rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(64);
+        let session = self.clone();
+        let req_output_limit = output_limit(path_only, &payload);
+        let req_nonce = intent.nonce.clone();
+
+        tokio::spawn(async move {
+            let _guards = busy_guard;
+            let mut position = position;
+            let mut buffer: Vec<u8> = Vec::new();
+            let mut pending_quote: Option<Value> = None;
+
+            let parse_block = |raw: &str| -> (Option<String>, String) {
+                let mut event_name: Option<String> = None;
+                let mut data_lines: Vec<&str> = Vec::new();
+                for line in raw.lines() {
+                    if let Some(rest) = line.strip_prefix("event:") {
+                        event_name = Some(rest.trim().to_string());
+                    } else if let Some(rest) = line.strip_prefix("data:") {
+                        data_lines.push(rest.trim_start_matches(' '));
+                    }
+                }
+                (event_name, data_lines.join("\n"))
+            };
+
+            let find_frame_sep = |buf: &[u8]| -> Option<(usize, usize)> {
+                let crlf = buf
+                    .windows(4)
+                    .position(|w| w == b"\r\n\r\n")
+                    .map(|i| (i, 4));
+                let lf = buf.windows(2).position(|w| w == b"\n\n").map(|i| (i, 2));
+                match (crlf, lf) {
+                    (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    (None, None) => None,
+                }
+            };
+
+            let mut client_open = true;
+            while let Some(chunk_res) = stream_resp.chunks.recv().await {
+                let Ok(chunk) = chunk_res else {
+                    break;
+                };
+                buffer.extend_from_slice(&chunk);
+                while let Some((split_idx, sep_len)) = find_frame_sep(&buffer) {
+                    let block_bytes: Vec<u8> = buffer.drain(..split_idx).collect();
+                    buffer.drain(..sep_len);
+                    let block = String::from_utf8_lossy(&block_bytes);
+                    let (ev_name, data_str) = parse_block(&block);
+                    if ev_name.as_deref() == Some("router.quote") {
+                        if let Ok(v) = serde_json::from_str::<Value>(&data_str) {
+                            pending_quote = Some(v);
+                        }
+                        continue;
+                    }
+                    if client_open && !block.trim().is_empty() {
+                        let out = format!("{block}\n\n");
+                        if out_tx.send(Ok(Bytes::from(out))).await.is_err() {
+                            client_open = false;
+                        }
+                    }
+                }
+            }
+            if !buffer.is_empty() {
+                let tail = String::from_utf8_lossy(&buffer);
+                if !tail.trim().is_empty() {
+                    let (ev_name, data_str) = parse_block(&tail);
+                    if ev_name.as_deref() == Some("router.quote") {
+                        if let Ok(v) = serde_json::from_str::<Value>(&data_str) {
+                            pending_quote = Some(v);
+                        }
+                    } else if client_open {
+                        let _ = out_tx.send(Ok(Bytes::from(format!("{tail}\n\n")))).await;
+                    }
+                }
+            }
+
+            // Settle remainder voucher via existing /v1/router/release if provider emitted router.quote.
+            if let Some(quote_val) = pending_quote {
+                let nonce_ok = quote_val
+                    .get("nonce")
+                    .and_then(Value::as_str)
+                    .is_none_or(|n| n == req_nonce);
+                let quote_obj = {
+                    let mut cleaned = quote_val.clone();
+                    if let Some(m) = cleaned.as_object_mut() {
+                        m.remove("nonce");
+                    }
+                    cleaned
+                };
+                if nonce_ok {
+                    if let Ok(quote) = decode_quote(&quote_obj) {
+                        let metered_ok = charge_for(
+                            &session.manifest.prices,
+                            &session.manifest.minimum_charge,
+                            quote.usage,
+                        )
+                        .is_ok_and(|m| m == quote.charge);
+                        let limit_ok = req_output_limit.is_none_or(|lim| quote.usage.output <= lim);
+                        if metered_ok
+                            && limit_ok
+                            && quote.charge > session.minimum_charge
+                            && quote.charge <= session.max_charge_units
+                        {
+                            if let Some(final_cum) = baseline.checked_add(quote.charge) {
+                                let mut next_pos = position.clone();
+                                if next_pos.sign(final_cum, session.max_charge_units).is_ok() {
+                                    if let (Ok(sig), Ok(pq_sig)) = (
+                                        session.wallet.sign_voucher(final_cum),
+                                        session.wallet.sign_voucher_pq(final_cum),
+                                    ) {
+                                        position = next_pos;
+                                        {
+                                            let mut st = session
+                                                .state
+                                                .lock()
+                                                .unwrap_or_else(|e| e.into_inner());
+                                            st.position = position.clone();
+                                        }
+                                        let release_body = serde_json::to_vec(&json!({
+                                            "nonce": req_nonce,
+                                            "voucher": Voucher {
+                                                cumulative_units: final_cum.to_string(),
+                                                signature: BASE64.encode(sig),
+                                                pq_signature: pq_sig,
+                                            },
+                                        }))
+                                        .unwrap_or_default();
+                                        if let Ok(ack) = session
+                                            .transport
+                                            .send(
+                                                "POST",
+                                                ROUTER_RELEASE_PATH,
+                                                vec![(
+                                                    "content-type".into(),
+                                                    "application/json".into(),
+                                                )],
+                                                release_body,
+                                            )
+                                            .await
+                                        {
+                                            if ack.status == 200
+                                                && ack
+                                                    .header(CUMULATIVE_HEADER)
+                                                    .and_then(|v| parse_u64_decimal(v).ok())
+                                                    == Some(final_cum)
+                                                && position.deliver(baseline, final_cum).is_ok()
+                                            {
+                                                let mut st = session
+                                                    .state
+                                                    .lock()
+                                                    .unwrap_or_else(|e| e.into_inner());
+                                                st.position = position.clone();
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if position.deliver(baseline, first).is_ok() {
+                let mut st = session.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.position = position.clone();
+            }
+        });
+
+        // Emit verified Trust Receipt header on response open (including PQ-TLS peer key SPKI).
+        let mut receipt_carrier = UpstreamResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: Vec::new(),
+            attestation: stream_resp.attestation.clone(),
+            verified_trust_receipt: None,
+            verified_tee_quote: None,
+        };
+        let _ = self
+            .emit_trust_receipt(&mut receipt_carrier, self.minimum_charge, path_only)
+            .await;
+
+        let mut builder = Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", "text/event-stream; charset=utf-8")
+            .header("cache-control", "no-store")
+            .header("x-accel-buffering", "no")
+            .header(CUMULATIVE_HEADER, first.to_string());
+        if let Some(receipt_hdr) = receipt_carrier.verified_trust_receipt {
+            builder = builder.header(TRUST_RECEIPT_HEADER, receipt_hdr);
+        }
+        if let Some(quote_hdr) = receipt_carrier.verified_tee_quote {
+            builder = builder.header(TRUST_RECEIPT_TEE_QUOTE_HEADER, quote_hdr);
+        }
+        Some(builder.body(Body::new(ChannelBody::new(out_rx))).unwrap())
+    }
+
     pub async fn handle_request(
         &self,
         method: &str,
@@ -1907,15 +2438,29 @@ async fn handle_bridge(
     }
     struct ActiveGuard {
         flag: Arc<AtomicBool>,
+        armed: bool,
     }
     impl Drop for ActiveGuard {
         fn drop(&mut self) {
-            self.flag.store(false, Ordering::SeqCst);
+            if self.armed {
+                self.flag.store(false, Ordering::SeqCst);
+            }
         }
     }
-    let _active_guard = ActiveGuard {
+    let mut active_guard = ActiveGuard {
         flag: state.active.clone(),
+        armed: true,
     };
+
+    if let Some(streamed_response) = state
+        .session
+        .try_handle_stream_request(method.as_str(), uri.path(), &body, state.active.clone())
+        .await
+    {
+        // Ownership of `state.active` was transferred into the streaming task.
+        active_guard.armed = false;
+        return streamed_response;
+    }
 
     let hdrs: Vec<(String, String)> = headers
         .iter()
@@ -2894,5 +3439,360 @@ mod tests {
 
         // Also ensure ZdeBuyerTransport::new succeeds with extra_ca_cert_path = None
         assert!(ZdeBuyerTransport::new("https://provider.example", None, false).is_ok());
+    }
+
+    #[tokio::test]
+    async fn bridge_streams_live_tokens_and_falls_back_cleanly_on_404() {
+        use tokio::sync::Notify;
+
+        struct DualTransport {
+            provider_url: String,
+            http: reqwest::Client,
+            simulate_legacy_404: AtomicBool,
+        }
+
+        impl BuyerTransport for DualTransport {
+            fn send<'a>(
+                &'a self,
+                method: &'a str,
+                path: &'a str,
+                headers: Vec<(String, String)>,
+                body: Vec<u8>,
+            ) -> Pin<Box<dyn Future<Output = Result<UpstreamResponse, String>> + Send + 'a>>
+            {
+                let url = format!("{}{}", self.provider_url, path);
+                let method = reqwest::Method::from_bytes(method.as_bytes()).unwrap();
+                let http = self.http.clone();
+                Box::pin(async move {
+                    let mut req = http.request(method, url);
+                    for (k, v) in headers {
+                        req = req.header(k, v);
+                    }
+                    let resp = req.body(body).send().await.map_err(|e| e.to_string())?;
+                    let status = resp.status().as_u16();
+                    let out_headers = resp
+                        .headers()
+                        .iter()
+                        .filter_map(|(k, v)| {
+                            v.to_str()
+                                .ok()
+                                .map(|s| (k.as_str().to_ascii_lowercase(), s.to_string()))
+                        })
+                        .collect();
+                    let bytes = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
+                    Ok(UpstreamResponse {
+                        status,
+                        headers: out_headers,
+                        body: bytes,
+                        attestation: Some(TransportAttestation::Zde {
+                            tls_peer_key_sha256: None,
+                        }),
+                        verified_trust_receipt: None,
+                        verified_tee_quote: None,
+                    })
+                })
+            }
+
+            fn send_stream<'a>(
+                &'a self,
+                method: &'a str,
+                path: &'a str,
+                headers: Vec<(String, String)>,
+                body: Vec<u8>,
+            ) -> Pin<Box<dyn Future<Output = Result<UpstreamStreamResponse, String>> + Send + 'a>>
+            {
+                let legacy = self.simulate_legacy_404.load(Ordering::SeqCst);
+                let url = format!("{}{}", self.provider_url, path);
+                let method = reqwest::Method::from_bytes(method.as_bytes()).unwrap();
+                let http = self.http.clone();
+                Box::pin(async move {
+                    if legacy {
+                        let (_tx, rx) = mpsc::channel(1);
+                        return Ok(UpstreamStreamResponse {
+                            status: 404,
+                            headers: vec![("content-type".into(), "application/json".into())],
+                            chunks: rx,
+                            attestation: None,
+                        });
+                    }
+                    let mut req = http.request(method, url);
+                    for (k, v) in headers {
+                        req = req.header(k, v);
+                    }
+                    let mut resp = req.body(body).send().await.map_err(|e| e.to_string())?;
+                    let status = resp.status().as_u16();
+                    let out_headers = resp
+                        .headers()
+                        .iter()
+                        .filter_map(|(k, v)| {
+                            v.to_str()
+                                .ok()
+                                .map(|s| (k.as_str().to_ascii_lowercase(), s.to_string()))
+                        })
+                        .collect();
+                    let (tx, rx) = mpsc::channel(32);
+                    tokio::spawn(async move {
+                        while let Ok(Some(c)) = resp.chunk().await {
+                            if tx.send(Ok(c)).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                    Ok(UpstreamStreamResponse {
+                        status,
+                        headers: out_headers,
+                        chunks: rx,
+                        attestation: Some(TransportAttestation::Zde {
+                            tls_peer_key_sha256: None,
+                        }),
+                    })
+                })
+            }
+        }
+
+        struct GatedModel {
+            gate: Arc<Notify>,
+        }
+        impl LocalModel for GatedModel {
+            fn infer<'a>(
+                &'a self,
+                _request: &'a untethered_protocol::InferenceRequest,
+                _limit: Duration,
+            ) -> Pin<
+                Box<
+                    dyn Future<Output = Result<untethered_protocol::InferenceResult, String>>
+                        + Send
+                        + 'a,
+                >,
+            > {
+                Box::pin(async move {
+                    Ok(untethered_protocol::InferenceResult {
+                        content: vec![AssistantBlock::Text(TextBlock {
+                            block_type: "text".into(),
+                            text: "Fallback answer".into(),
+                        })],
+                        stop_reason: StopReason::EndTurn,
+                        stop_sequence: None,
+                        usage: TokenUsage {
+                            input: 1_000_000,
+                            output: 1_000_000,
+                            cache_read: 0,
+                            cache_write: 0,
+                        },
+                    })
+                })
+            }
+            fn infer_stream<'a>(
+                &'a self,
+                _request: &'a untethered_protocol::InferenceRequest,
+                _limit: Duration,
+            ) -> Pin<
+                Box<
+                    dyn Future<
+                            Output = Result<mpsc::Receiver<crate::model::ModelStreamEvent>, String>,
+                        > + Send
+                        + 'a,
+                >,
+            > {
+                let gate = self.gate.clone();
+                Box::pin(async move {
+                    let (tx, rx) = mpsc::channel(16);
+                    tokio::spawn(async move {
+                        let _ = tx
+                            .send(crate::model::ModelStreamEvent::TextDelta("Alpha".into()))
+                            .await;
+                        gate.notified().await;
+                        let _ = tx
+                            .send(crate::model::ModelStreamEvent::TextDelta(" Beta".into()))
+                            .await;
+                        let _ = tx
+                            .send(crate::model::ModelStreamEvent::Done {
+                                stop_reason: StopReason::EndTurn,
+                                usage: TokenUsage {
+                                    input: 1_000_000,
+                                    output: 1_000_000,
+                                    cache_read: 0,
+                                    cache_write: 0,
+                                },
+                            })
+                            .await;
+                    });
+                    Ok(rx)
+                })
+            }
+            fn count<'a>(
+                &'a self,
+                _request: &'a untethered_protocol::InferenceRequest,
+                _limit: Duration,
+            ) -> Pin<Box<dyn Future<Output = Result<u64, String>> + Send + 'a>> {
+                Box::pin(async { Ok(1) })
+            }
+        }
+
+        struct TestPayments(StdMutex<u64>);
+        impl PaymentAuthorizer for TestPayments {
+            fn commit<'a>(
+                &'a self,
+                intent: &'a SignedIntent,
+                amount: u64,
+                voucher: &'a Voucher,
+            ) -> Pin<Box<dyn Future<Output = Result<(), PaymentError>> + Send + 'a>> {
+                let target = parse_u64_decimal(&voucher.cumulative_units).unwrap_or(0);
+                let baseline = parse_u64_decimal(&intent.baseline).unwrap_or(0);
+                Box::pin(async move {
+                    let mut paid = self.0.lock().unwrap();
+                    let verdict = judge_increment(IncrementClaim {
+                        baseline,
+                        max_charge: parse_u64_decimal(&intent.max_charge).unwrap_or(100),
+                        amount,
+                        cumulative: target,
+                        paid: *paid,
+                        deposit: 1000,
+                    });
+                    match verdict {
+                        IncrementVerdict::Ok => {
+                            *paid = target;
+                            Ok(())
+                        }
+                        IncrementVerdict::Refused { recorded } => {
+                            Err(PaymentError::Refused(recorded))
+                        }
+                    }
+                })
+            }
+        }
+
+        let manifest = decode_manifest(&json!({
+            "version": 3,
+            "provider": "11111111111111111111111111111111",
+            "endpoint": "https://provider.example",
+            "model": "local-chat",
+            "prices": { "input": "2", "output": "6", "cacheRead": "1", "cacheWrite": "3" },
+            "minimumCharge": "5",
+            "privacy": { "tier": "zde", "policyHash": "a".repeat(64) }
+        }))
+        .unwrap();
+        let mhash = hex::encode(hash_manifest(&manifest).unwrap());
+        let gate = Arc::new(Notify::new());
+        let payments = Arc::new(TestPayments(StdMutex::new(0)));
+        let provider_svc = ProviderService::new(
+            manifest.clone(),
+            Arc::new(GatedModel { gate: gate.clone() }),
+            payments.clone(),
+            None,
+        )
+        .unwrap();
+
+        let prov_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let prov_addr = prov_listener.local_addr().unwrap();
+        let prov_task = tokio::spawn(async move {
+            let _ = axum::serve(prov_listener, provider_svc.into_axum_router()).await;
+        });
+
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let transport = Arc::new(DualTransport {
+            provider_url: format!("http://{prov_addr}"),
+            http: reqwest::Client::new(),
+            simulate_legacy_404: AtomicBool::new(false),
+        });
+        let wallet = Arc::new(TestWallet(StdMutex::new(Vec::new())));
+        let session = RouterSession::new(RouterSessionConfig {
+            manifest,
+            required_tier: "zde".into(),
+            network: "11111111111111111111111111111111".into(),
+            receipt_network: "devnet".into(),
+            program: "11111111111111111111111111111111".into(),
+            channel: "11111111111111111111111111111111".into(),
+            manifest_hash: mhash,
+            provider_evidence_hash: "b".repeat(64),
+            starting_cumulative_units: 0,
+            max_charge_units: 100,
+            payment_mode: TrustPaymentMode::EphemeralRingsChannel,
+            zdr_canary_image_digest: None,
+            receipt_log: None,
+            wallet,
+            transport: transport.clone(),
+            trust: None,
+        })
+        .unwrap();
+
+        let bridge_app = bridge_router(session, "secret-bridge-token-0123456789abcdef").unwrap();
+        let br_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let br_addr = br_listener.local_addr().unwrap();
+        let br_task = tokio::spawn(async move {
+            let _ = axum::serve(br_listener, bridge_app).await;
+        });
+
+        let client = reqwest::Client::new();
+
+        // 1) Live streaming via /v1/router/stream (Alpha arrives BEFORE Beta is produced, quote is stripped & settled!)
+        let mut resp = client
+            .post(format!("http://{br_addr}/v1/chat/completions"))
+            .header(
+                "authorization",
+                "Bearer secret-bridge-token-0123456789abcdef",
+            )
+            .json(&json!({
+                "model": "local-chat",
+                "stream": true,
+                "messages": [{ "role": "user", "content": "stream test" }],
+                "max_tokens": 1_000_000
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        assert!(
+            resp.headers().get(TRUST_RECEIPT_HEADER).is_some(),
+            "streaming bridge response must emit x-middle-trust-receipt header"
+        );
+        let mut acc = String::new();
+        let mut released = false;
+        while let Some(chunk) = resp.chunk().await.unwrap() {
+            acc.push_str(&String::from_utf8_lossy(&chunk));
+            if !released && acc.contains("Alpha") {
+                assert!(!acc.contains("Beta"));
+                released = true;
+                gate.notify_one();
+            }
+        }
+        assert!(released);
+        assert!(acc.contains("Beta"));
+        assert!(acc.contains("data: [DONE]"));
+        // Internal provider quote frame MUST be stripped before reaching clients!
+        assert!(!acc.contains("router.quote"));
+
+        // Give the background post-stream /v1/router/release ack a brief moment to settle
+        for _ in 0..20 {
+            if *payments.0.lock().unwrap() == 8 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(*payments.0.lock().unwrap(), 8);
+
+        // 2) Legacy provider fallback: simulate 404 on /v1/router/stream -> seamlessly uses start/release!
+        transport.simulate_legacy_404.store(true, Ordering::SeqCst);
+        let fallback_resp = client
+            .post(format!("http://{br_addr}/v1/chat/completions"))
+            .header(
+                "authorization",
+                "Bearer secret-bridge-token-0123456789abcdef",
+            )
+            .json(&json!({
+                "model": "local-chat",
+                "stream": true,
+                "messages": [{ "role": "user", "content": "fallback test" }],
+                "max_tokens": 1_000_000
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(fallback_resp.status(), reqwest::StatusCode::OK);
+        let fallback_text = fallback_resp.text().await.unwrap();
+        assert!(fallback_text.contains("Fallback answer"));
+
+        prov_task.abort();
+        br_task.abort();
     }
 }

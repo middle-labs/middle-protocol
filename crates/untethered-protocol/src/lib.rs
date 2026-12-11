@@ -25,7 +25,7 @@ pub use payment::{
     derive_pq_channel_id, encode_voucher_message, intent_bytes, judge_increment, sign_ed25519,
     verify_ed25519, IncrementClaim, IncrementVerdict, SignedIntent, SpendIntent, Voucher,
     CUMULATIVE_HEADER, PAID_PATHS, PQ_CHANNEL_DOMAIN, ROUTER_RELEASE_PATH, ROUTER_START_PATH,
-    VOUCHER_DOMAIN, VOUCHER_LENGTH,
+    ROUTER_STREAM_PATH, VOUCHER_DOMAIN, VOUCHER_LENGTH,
 };
 pub use receipt::{
     bucket_timestamp_5m, check_receipt_neutrality, check_receipt_no_forbidden_keys,

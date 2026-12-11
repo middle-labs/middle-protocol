@@ -8,10 +8,22 @@ use serde::de::DeserializeOwned;
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
+use tokio::sync::mpsc;
 use tokio::time::timeout;
-use untethered_protocol::{InferenceRequest, InferenceResult};
+use untethered_protocol::wire::AssistantBlock;
+use untethered_protocol::{InferenceRequest, InferenceResult, StopReason, TokenUsage};
 
 const MAX_MODEL_OUTPUT: usize = 8 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+pub enum ModelStreamEvent {
+    TextDelta(String),
+    Done {
+        stop_reason: StopReason,
+        usage: TokenUsage,
+    },
+    Error(String),
+}
 
 pub trait LocalModel: Send + Sync {
     fn infer<'a>(
@@ -19,6 +31,34 @@ pub trait LocalModel: Send + Sync {
         request: &'a InferenceRequest,
         limit: Duration,
     ) -> Pin<Box<dyn Future<Output = Result<InferenceResult, String>> + Send + 'a>>;
+
+    /// Progressive token-streaming hook. Defaults to running `infer` and emitting the
+    /// final text blocks into a channel so non-streaming models stay 100% compatible.
+    fn infer_stream<'a>(
+        &'a self,
+        request: &'a InferenceRequest,
+        limit: Duration,
+    ) -> Pin<Box<dyn Future<Output = Result<mpsc::Receiver<ModelStreamEvent>, String>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let result = self.infer(request, limit).await?;
+            let (tx, rx) = mpsc::channel(16);
+            for block in result.content {
+                if let AssistantBlock::Text(t) = block {
+                    if !t.text.is_empty() {
+                        let _ = tx.send(ModelStreamEvent::TextDelta(t.text)).await;
+                    }
+                }
+            }
+            let _ = tx
+                .send(ModelStreamEvent::Done {
+                    stop_reason: result.stop_reason,
+                    usage: result.usage,
+                })
+                .await;
+            Ok(rx)
+        })
+    }
 
     fn count<'a>(
         &'a self,
