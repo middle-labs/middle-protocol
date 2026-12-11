@@ -1,5 +1,7 @@
 use std::collections::{HashMap, HashSet};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -7,8 +9,11 @@ use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::response::Response;
 use axum::Router;
+use bytes::Bytes;
+use hyper::body::{Body as HyperBody, Frame};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use untethered_nitro::client::{AttestedHttpRequest, AttestedHttpResponse};
 use untethered_nitro::enclave::InProcessHttpHandler;
@@ -16,15 +21,44 @@ use untethered_protocol::payment::decode_signature_base64;
 use untethered_protocol::{
     charge_for, decode_manifest, encode_quote, format_error, hash_manifest, parse_request,
     parse_solana_address, parse_token_count_request, parse_u64_decimal, price_usage, render_models,
-    render_result, render_token_count, Dialect, Quote, RenderedResponse, RouteManifest,
-    SignedIntent, TokenUsage, Voucher, CUMULATIVE_HEADER, PAID_PATHS, ROUTER_RELEASE_PATH,
-    ROUTER_START_PATH,
+    render_result, render_token_count, Dialect, Quote, RenderedBody, RenderedResponse,
+    RouteManifest, SignedIntent, StopReason, TokenUsage, Voucher, CUMULATIVE_HEADER, PAID_PATHS,
+    ROUTER_RELEASE_PATH, ROUTER_START_PATH, ROUTER_STREAM_PATH,
 };
+use uuid::Uuid;
 
-use crate::chain::unix_now_ms;
+use crate::chain::{unix_now_ms, unix_now_secs};
 use crate::lyber::estimate_tokens;
-use crate::model::LocalModel;
+use crate::model::{LocalModel, ModelStreamEvent};
 use crate::payment_http::{PaymentAuthorizer, PaymentError};
+
+/// Zero-dependency streaming HTTP body backed by a bounded Tokio channel.
+pub(crate) struct ChannelBody {
+    rx: mpsc::Receiver<Result<Bytes, std::io::Error>>,
+}
+
+impl ChannelBody {
+    pub(crate) fn new(rx: mpsc::Receiver<Result<Bytes, std::io::Error>>) -> Self {
+        Self { rx }
+    }
+}
+
+impl HyperBody for ChannelBody {
+    type Data = Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        match self.rx.poll_recv(cx) {
+            Poll::Ready(Some(Ok(bytes))) => Poll::Ready(Some(Ok(Frame::data(bytes)))),
+            Poll::Ready(Some(Err(err))) => Poll::Ready(Some(Err(err))),
+            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
 
 const PAUSE_BASE_MS: u64 = 30_000;
 const PAUSE_MAX_MS: u64 = 3_600_000;
@@ -532,8 +566,363 @@ impl ProviderService {
                 ("content-type".into(), "application/json".into()),
                 (CUMULATIVE_HEADER.into(), recorded.to_string()),
             ],
-            body: untethered_protocol::RenderedBody::Json(quote_body),
+            body: RenderedBody::Json(quote_body),
         })
+    }
+
+    async fn handle_stream(&self, body: &[u8]) -> Result<Response, RequestError> {
+        let parsed: StartBody = serde_json::from_slice(body)
+            .map_err(|_| RequestError::new(400, "Expected a JSON object", Dialect::Responses))?;
+        let now_ms = unix_now_ms();
+        let intent = self.read_intent(&parsed.intent, now_ms)?;
+        let voucher = self.read_voucher(&parsed.voucher)?;
+        let dialect = dialect_for_paid(&intent.path).unwrap_or(Dialect::Responses);
+        if dialect != Dialect::Chat {
+            return Err(RequestError::new(
+                400,
+                "Live streaming is only supported on /v1/chat/completions",
+                dialect,
+            ));
+        }
+
+        let baseline = parse_u64_decimal(&intent.baseline)
+            .map_err(|_| RequestError::new(400, "Invalid baseline", dialect))?;
+        let max_charge = parse_u64_decimal(&intent.max_charge)
+            .map_err(|_| RequestError::new(400, "Invalid spend cap", dialect))?;
+        let voucher_cum = parse_u64_decimal(&voucher.cumulative_units).map_err(|_| {
+            RequestError::new(402, "Voucher does not match the minimum charge", dialect)
+        })?;
+        let expected_first = baseline.checked_add(self.upfront).ok_or_else(|| {
+            RequestError::new(402, "Voucher does not match the minimum charge", dialect)
+        })?;
+        if voucher_cum != expected_first {
+            return Err(RequestError::new(
+                402,
+                "Voucher does not match the minimum charge",
+                dialect,
+            ));
+        }
+
+        let mut input = parse_request(dialect, &parsed.payload)
+            .map_err(|e| RequestError::new(400, e.to_string(), dialect))?;
+        if input.model != self.manifest.model {
+            return Err(RequestError::new(404, "Model is unavailable", dialect));
+        }
+        if !input.stream || !input.tools.is_empty() {
+            return Err(RequestError::new(
+                400,
+                "Use /v1/router/start for non-streaming or tool requests",
+                dialect,
+            ));
+        }
+
+        // Guard against asymmetric upstream cost amplification before committing upfront or calling the model.
+        let est_input = estimate_tokens(&input);
+        let conservative_input = est_input / 2;
+        if let Ok(min_input_cost) = price_usage(
+            &self.manifest.prices,
+            TokenUsage {
+                input: conservative_input,
+                output: 0,
+                cache_read: 0,
+                cache_write: 0,
+            },
+        ) {
+            if min_input_cost > max_charge {
+                return Err(RequestError::new(
+                    402,
+                    "Estimated input usage exceeds the spend cap",
+                    dialect,
+                ));
+            }
+            if let Ok(out_rate) = parse_u64_decimal(&self.manifest.prices.output) {
+                if out_rate > 0 {
+                    let rem_budget = max_charge.saturating_sub(min_input_cost);
+                    let max_affordable_out = u64::try_from(
+                        u128::from(rem_budget)
+                            .saturating_mul(1_000_000)
+                            .div_ceil(u128::from(out_rate)),
+                    )
+                    .unwrap_or(u64::MAX)
+                    .max(1);
+                    if input.max_output_tokens > max_affordable_out {
+                        input.max_output_tokens = max_affordable_out;
+                    }
+                }
+            }
+        }
+
+        let slot_guard = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if st.active.contains(&intent.channel) {
+                return Err(RequestError::new(
+                    409,
+                    "This channel already has an active request",
+                    dialect,
+                ));
+            }
+            if st.quoted.contains_key(&intent.nonce) || st.inflight_nonces.contains(&intent.nonce) {
+                return Err(RequestError::new(
+                    409,
+                    "This spend intent nonce is already in use",
+                    dialect,
+                ));
+            }
+            if st
+                .unpaid
+                .get(&intent.channel)
+                .is_some_and(|e| e.until_ms > now_ms)
+            {
+                return Err(RequestError::new(
+                    429,
+                    "Channel is paused after an unpaid quote",
+                    dialect,
+                ));
+            }
+            if st.active.len() + st.counting >= self.max_concurrent {
+                return Err(RequestError::new(429, "Provider is busy", dialect));
+            }
+            st.active.insert(intent.channel.clone());
+            st.inflight_nonces.insert(intent.nonce.clone());
+            ActiveSlotGuard::new(
+                self.state.clone(),
+                intent.channel.clone(),
+                Some(intent.nonce.clone()),
+            )
+        };
+
+        if let Err(err) = self.payments.commit(&intent, self.upfront, &voucher).await {
+            return Err(match err {
+                PaymentError::Refused(None) => RequestError::new(
+                    402,
+                    "Channel authorization or balance is unavailable",
+                    dialect,
+                ),
+                PaymentError::Refused(Some(recorded)) => RequestError::with_recorded(
+                    409,
+                    "Channel journal differs from the spend intent",
+                    dialect,
+                    recorded,
+                ),
+                PaymentError::Unavailable => {
+                    RequestError::new(502, "Payment status is unavailable", dialect)
+                }
+            });
+        }
+
+        let recorded = expected_first;
+        let remaining_ms = intent.expires_at.saturating_sub(now_ms).min(120_000);
+        let mut model_rx = self
+            .model
+            .infer_stream(&input, Duration::from_millis(remaining_ms))
+            .await
+            .map_err(|_| {
+                RequestError::with_recorded(502, "Inference request failed", dialect, recorded)
+            })?;
+
+        let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(64);
+        let state_ref = self.state.clone();
+        let manifest_prices = self.manifest.prices.clone();
+        let manifest_min_charge = self.manifest.minimum_charge.clone();
+        let manifest_model = self.manifest.model.clone();
+        let upfront = self.upfront;
+        let include_usage = input.include_usage.unwrap_or(false);
+        let max_output_tokens = input.max_output_tokens;
+
+        tokio::spawn(async move {
+            let mut slot_guard = slot_guard;
+            let comp_id = format!("chatcmpl-{}", Uuid::new_v4().simple());
+            let created = unix_now_secs();
+
+            let make_chunk = |delta: Value, reason: Option<&str>| -> Bytes {
+                let mut obj = Map::new();
+                obj.insert("id".into(), json!(comp_id));
+                obj.insert("created".into(), json!(created));
+                obj.insert("model".into(), json!(manifest_model));
+                obj.insert("object".into(), json!("chat.completion.chunk"));
+                obj.insert(
+                    "choices".into(),
+                    json!([{
+                        "index": 0,
+                        "delta": delta,
+                        "finish_reason": reason,
+                        "logprobs": null,
+                    }]),
+                );
+                if include_usage {
+                    obj.insert("usage".into(), Value::Null);
+                }
+                Bytes::from(format!("data: {}\n\n", Value::Object(obj)))
+            };
+
+            if tx
+                .send(Ok(make_chunk(
+                    json!({ "role": "assistant", "content": "" }),
+                    None,
+                )))
+                .await
+                .is_err()
+            {
+                return;
+            }
+
+            let mut final_stop = StopReason::EndTurn;
+            let mut final_usage: Option<TokenUsage> = None;
+
+            while let Some(evt) = model_rx.recv().await {
+                match evt {
+                    ModelStreamEvent::TextDelta(delta) => {
+                        if tx
+                            .send(Ok(make_chunk(json!({ "content": delta }), None)))
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                    ModelStreamEvent::Done { stop_reason, usage } => {
+                        final_stop = stop_reason;
+                        final_usage = Some(usage);
+                        break;
+                    }
+                    ModelStreamEvent::Error(msg) => {
+                        let err_frame = format!(
+                            "event: error\ndata: {}\n\n",
+                            json!({ "error": { "type": "api_error", "message": msg } })
+                        );
+                        let _ = tx.send(Ok(Bytes::from(err_frame))).await;
+                        return;
+                    }
+                }
+            }
+
+            let Some(mut usage) = final_usage else {
+                let err_frame = format!(
+                    "event: error\ndata: {}\n\n",
+                    json!({ "error": { "type": "api_error", "message": "Inference stream ended unexpectedly" } })
+                );
+                let _ = tx.send(Ok(Bytes::from(err_frame))).await;
+                return;
+            };
+            if usage.output > max_output_tokens {
+                usage.output = max_output_tokens;
+            }
+
+            let finish = match final_stop {
+                StopReason::MaxTokens => "length",
+                StopReason::ToolUse => "tool_calls",
+                StopReason::Refusal => "content_filter",
+                StopReason::EndTurn | StopReason::StopSequence => "stop",
+            };
+            if tx
+                .send(Ok(make_chunk(json!({}), Some(finish))))
+                .await
+                .is_err()
+            {
+                return;
+            }
+
+            if include_usage {
+                let prompt_tokens = usage
+                    .input
+                    .saturating_add(usage.cache_read)
+                    .saturating_add(usage.cache_write);
+                let usage_chunk = json!({
+                    "id": comp_id,
+                    "created": created,
+                    "model": manifest_model,
+                    "object": "chat.completion.chunk",
+                    "choices": [],
+                    "usage": {
+                        "prompt_tokens": prompt_tokens,
+                        "completion_tokens": usage.output,
+                        "total_tokens": prompt_tokens.saturating_add(usage.output),
+                        "prompt_tokens_details": {
+                            "cached_tokens": usage.cache_read,
+                        },
+                    },
+                });
+                if tx
+                    .send(Ok(Bytes::from(format!("data: {usage_chunk}\n\n"))))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+
+            if tx
+                .send(Ok(Bytes::from_static(b"data: [DONE]\n\n")))
+                .await
+                .is_err()
+            {
+                return;
+            }
+
+            // Compute exact post-stream charge and emit internal quote frame for remainder settlement.
+            let Ok(charge) = charge_for(&manifest_prices, &manifest_min_charge, usage) else {
+                return;
+            };
+            if charge > max_charge {
+                let mut st = state_ref.lock().unwrap_or_else(|e| e.into_inner());
+                st.pause_channel(&intent.channel, unix_now_ms());
+                return;
+            }
+            if charge > upfront {
+                let quote_ttl_ms = intent.expires_at.saturating_sub(unix_now_ms()).min(30_000);
+                if quote_ttl_ms == 0 {
+                    return;
+                }
+                let ack_response = RenderedResponse {
+                    status: 200,
+                    headers: vec![("content-type".into(), "application/json".into())],
+                    body: RenderedBody::Json(b"{\"ok\":true}".to_vec()),
+                };
+                {
+                    let mut st = state_ref.lock().unwrap_or_else(|e| e.into_inner());
+                    st.inflight_nonces.remove(&intent.nonce);
+                    let timer_state = state_ref.clone();
+                    let nonce_key = intent.nonce.clone();
+                    let timer = tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(quote_ttl_ms)).await;
+                        let mut st = timer_state.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(expired) = st.quoted.remove(&nonce_key) {
+                            st.active.remove(&expired.intent.channel);
+                            st.pause_channel(&expired.intent.channel, unix_now_ms());
+                        }
+                    });
+                    st.quoted.insert(
+                        intent.nonce.clone(),
+                        QuotedEntry {
+                            intent: intent.clone(),
+                            dialect,
+                            response: ack_response,
+                            charge,
+                            timer,
+                        },
+                    );
+                    slot_guard.disarm();
+                }
+
+                let mut quote_val = serde_json::to_value(encode_quote(&Quote { usage, charge }))
+                    .unwrap_or_else(|_| json!({}));
+                if let Some(obj) = quote_val.as_object_mut() {
+                    obj.insert("nonce".into(), json!(intent.nonce));
+                }
+                let quote_frame = format!("event: router.quote\ndata: {quote_val}\n\n");
+                let _ = tx.send(Ok(Bytes::from(quote_frame))).await;
+            }
+        });
+
+        Ok(Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", "text/event-stream; charset=utf-8")
+            .header("cache-control", "no-store")
+            .header("x-accel-buffering", "no")
+            .header("x-should-retry", "false")
+            .header(CUMULATIVE_HEADER, recorded.to_string())
+            .body(Body::new(ChannelBody::new(rx)))
+            .unwrap())
     }
 
     async fn handle_release(&self, body: &[u8]) -> Result<RenderedResponse, RequestError> {
@@ -768,6 +1157,30 @@ async fn axum_dispatch(
             .body(Body::empty())
             .unwrap();
     }
+    if method == Method::POST && uri.path() == ROUTER_STREAM_PATH {
+        return match service.handle_stream(&body).await {
+            Ok(resp) => resp,
+            Err(err) => {
+                let mut failed = format_error(err.dialect, err.status, &err.message);
+                if let Some(rec) = err.recorded {
+                    failed.set_header(CUMULATIVE_HEADER, rec.to_string());
+                }
+                failed.set_header("cache-control", "no-store".into());
+                failed.set_header("x-should-retry", "false".into());
+                let mut builder = Response::builder().status(failed.status);
+                for (k, v) in &failed.headers {
+                    if let (Ok(name), Ok(val)) = (
+                        HeaderName::from_bytes(k.as_bytes()),
+                        HeaderValue::from_str(v),
+                    ) {
+                        builder = builder.header(name, val);
+                    }
+                }
+                builder.body(Body::from(failed.bytes().to_vec())).unwrap()
+            }
+        };
+    }
+
     let hdr_pairs: Vec<(String, String)> = headers
         .iter()
         .filter_map(|(k, v)| {
@@ -1030,5 +1443,173 @@ mod tests {
         let st = svc.state.lock().unwrap();
         assert!(st.active.is_empty());
         assert!(st.inflight_nonces.is_empty());
+    }
+
+    #[tokio::test]
+    async fn live_stream_endpoint_streams_deltas_and_settles_remainder_via_release() {
+        use tokio::sync::Notify;
+
+        struct StreamingModel {
+            gate: Arc<Notify>,
+            usage: TokenUsage,
+        }
+        impl LocalModel for StreamingModel {
+            fn infer<'a>(
+                &'a self,
+                _request: &'a untethered_protocol::InferenceRequest,
+                _limit: Duration,
+            ) -> Pin<
+                Box<
+                    dyn std::future::Future<
+                            Output = Result<untethered_protocol::InferenceResult, String>,
+                        > + Send
+                        + 'a,
+                >,
+            > {
+                Box::pin(async { Err("should use infer_stream".into()) })
+            }
+            fn infer_stream<'a>(
+                &'a self,
+                _request: &'a untethered_protocol::InferenceRequest,
+                _limit: Duration,
+            ) -> Pin<
+                Box<
+                    dyn std::future::Future<
+                            Output = Result<mpsc::Receiver<ModelStreamEvent>, String>,
+                        > + Send
+                        + 'a,
+                >,
+            > {
+                let gate = self.gate.clone();
+                let usage = self.usage;
+                Box::pin(async move {
+                    let (tx, rx) = mpsc::channel(16);
+                    tokio::spawn(async move {
+                        let _ = tx.send(ModelStreamEvent::TextDelta("Token1".into())).await;
+                        gate.notified().await;
+                        let _ = tx.send(ModelStreamEvent::TextDelta(" Token2".into())).await;
+                        let _ = tx
+                            .send(ModelStreamEvent::Done {
+                                stop_reason: StopReason::EndTurn,
+                                usage,
+                            })
+                            .await;
+                    });
+                    Ok(rx)
+                })
+            }
+            fn count<'a>(
+                &'a self,
+                _request: &'a untethered_protocol::InferenceRequest,
+                _limit: Duration,
+            ) -> Pin<Box<dyn std::future::Future<Output = Result<u64, String>> + Send + 'a>>
+            {
+                Box::pin(async { Ok(1) })
+            }
+        }
+
+        let manifest = decode_manifest(&json!({
+            "version": 3,
+            "provider": "11111111111111111111111111111111",
+            "endpoint": "https://provider.example",
+            "model": "local-chat",
+            "prices": { "input": "2", "output": "6", "cacheRead": "1", "cacheWrite": "3" },
+            "minimumCharge": "5",
+            "privacy": { "tier": "zde", "policyHash": "a".repeat(64) }
+        }))
+        .unwrap();
+        let mhash = hex::encode(hash_manifest(&manifest).unwrap());
+        let payments = FakePayments::new();
+        let gate = Arc::new(Notify::new());
+        let model = Arc::new(StreamingModel {
+            gate: gate.clone(),
+            usage: TokenUsage {
+                input: 1_000_000,
+                output: 1_000_000,
+                cache_read: 0,
+                cache_write: 0,
+            },
+        });
+        let svc = ProviderService::new(manifest, model, payments.clone(), None).unwrap();
+        let router = svc.clone().into_axum_router();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let sig = "A".repeat(86) + "==";
+        let nonce = "00000000-0000-4000-8000-000000000077";
+        let stream_body = json!({
+            "intent": {
+                "network": "11111111111111111111111111111111",
+                "program": "11111111111111111111111111111111",
+                "channel": "11111111111111111111111111111111",
+                "manifestHash": mhash,
+                "nonce": nonce,
+                "path": "/v1/chat/completions",
+                "baseline": "0",
+                "maxCharge": "10",
+                "expiresAt": unix_now_ms() + 60_000,
+                "signature": sig,
+            },
+            "voucher": { "cumulativeUnits": "5", "signature": sig },
+            "payload": {
+                "model": "local-chat",
+                "stream": true,
+                "stream_options": { "include_usage": true },
+                "messages": [{ "role": "user", "content": "hi" }],
+                "max_tokens": 1_000_000
+            }
+        });
+
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let client = reqwest::Client::new();
+        let mut resp = client
+            .post(format!("http://{addr}{ROUTER_STREAM_PATH}"))
+            .json(&stream_body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get(CUMULATIVE_HEADER)
+                .and_then(|v| v.to_str().ok()),
+            Some("5")
+        );
+
+        let mut acc = String::new();
+        let mut released_gate = false;
+        while let Some(chunk) = resp.chunk().await.unwrap() {
+            acc.push_str(&String::from_utf8_lossy(&chunk));
+            if !released_gate && acc.contains("Token1") {
+                // Token1 arrived BEFORE Token2 was even produced!
+                assert!(!acc.contains("Token2"));
+                released_gate = true;
+                gate.notify_one();
+            }
+        }
+        assert!(released_gate);
+        assert!(acc.contains("Token2"));
+        assert!(acc.contains("data: [DONE]"));
+        assert!(acc.contains("event: router.quote"));
+
+        // Settle remainder (charge = 8, upfront = 5, remainder = 3) via existing /v1/router/release
+        let rel = client
+            .post(format!("http://{addr}{ROUTER_RELEASE_PATH}"))
+            .json(&json!({
+                "nonce": nonce,
+                "voucher": { "cumulativeUnits": "8", "signature": sig }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rel.status(), reqwest::StatusCode::OK);
+        assert_eq!(*payments.amounts.lock().unwrap(), vec![5, 3]);
+        assert!(svc.state.lock().unwrap().active.is_empty());
+
+        server_task.abort();
     }
 }

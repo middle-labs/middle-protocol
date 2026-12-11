@@ -4,6 +4,7 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use serde_json::{json, Map, Value};
+use tokio::sync::mpsc;
 use untethered_protocol::wire::AssistantBlock;
 use untethered_protocol::{
     ContentBlock, InferenceRequest, InferenceResult, Message, StopReason, TextBlock, TokenUsage,
@@ -12,7 +13,7 @@ use untethered_protocol::{
 use url::Url;
 use zeroize::Zeroizing;
 
-use crate::model::LocalModel;
+use crate::model::{LocalModel, ModelStreamEvent};
 
 const FAILURE: &str = "Upstream model request failed";
 const MAX_TOOLS: usize = 32;
@@ -393,6 +394,52 @@ fn parse_lyber_result(bytes: &[u8], limit: u64) -> Result<InferenceResult, Strin
     })
 }
 
+fn parse_lyber_usage_obj(usage_obj: &Map<String, Value>, limit: u64) -> Result<TokenUsage, String> {
+    let prompt = usage_obj
+        .get("prompt_tokens")
+        .and_then(Value::as_u64)
+        .ok_or(FAILURE)?;
+    let output = usage_obj
+        .get("completion_tokens")
+        .and_then(Value::as_u64)
+        .ok_or(FAILURE)?;
+    if output > limit {
+        return Err(FAILURE.into());
+    }
+    let details = match usage_obj.get("prompt_tokens_details") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_object().ok_or(FAILURE)?),
+    };
+    let read_opt_bucket = |key: &str| -> Result<u64, String> {
+        match details.and_then(|d| d.get(key)) {
+            None | Some(Value::Null) => Ok(0),
+            Some(v) => v.as_u64().ok_or_else(|| FAILURE.to_string()),
+        }
+    };
+    let cached = read_opt_bucket("cached_tokens")?;
+    let cache_write = read_opt_bucket("cache_write_tokens")?;
+    let input = prompt
+        .checked_sub(cached)
+        .and_then(|v| v.checked_sub(cache_write))
+        .ok_or_else(|| FAILURE.to_string())?;
+    Ok(TokenUsage {
+        input,
+        output,
+        cache_read: cached,
+        cache_write,
+    })
+}
+
+fn parse_lyber_stop_reason(raw: &str) -> Option<StopReason> {
+    match raw {
+        "stop" => Some(StopReason::EndTurn),
+        "length" => Some(StopReason::MaxTokens),
+        "content_filter" => Some(StopReason::Refusal),
+        "tool_calls" => Some(StopReason::ToolUse),
+        _ => None,
+    }
+}
+
 pub fn estimate_tokens(request: &InferenceRequest) -> u64 {
     let mut total: usize = 0;
     for msg in &request.messages {
@@ -452,6 +499,230 @@ impl LocalModel for LyberModel {
                 buf.extend_from_slice(&chunk);
             }
             parse_lyber_result(&buf, max_tokens)
+        })
+    }
+
+    fn infer_stream<'a>(
+        &'a self,
+        request: &'a InferenceRequest,
+        limit: Duration,
+    ) -> Pin<Box<dyn Future<Output = Result<mpsc::Receiver<ModelStreamEvent>, String>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            // Tool calls stay on the structured non-streaming path; pure text chat streams live.
+            if !request.tools.is_empty() {
+                let result = self.infer(request, limit).await?;
+                let (tx, rx) = mpsc::channel(16);
+                for block in result.content {
+                    if let AssistantBlock::Text(t) = block {
+                        if !t.text.is_empty() {
+                            let _ = tx.send(ModelStreamEvent::TextDelta(t.text)).await;
+                        }
+                    }
+                }
+                let _ = tx
+                    .send(ModelStreamEvent::Done {
+                        stop_reason: result.stop_reason,
+                        usage: result.usage,
+                    })
+                    .await;
+                return Ok(rx);
+            }
+
+            let (mut body, max_tokens) = self.build_body(request)?;
+            if let Some(map) = body.as_object_mut() {
+                map.insert("stream".into(), json!(true));
+                map.insert("stream_options".into(), json!({ "include_usage": true }));
+            }
+
+            let estimated_input = estimate_tokens(request);
+            let mut resp = self
+                .http
+                .post(self.config.completions_url.clone())
+                .timeout(limit)
+                .header(
+                    "authorization",
+                    format!("Bearer {}", self.config.api_key.as_str()),
+                )
+                .header("content-type", "application/json")
+                .header("accept", "text/event-stream, application/json")
+                .json(&body)
+                .send()
+                .await
+                .map_err(|_| FAILURE.to_string())?;
+            if resp.status() != reqwest::StatusCode::OK {
+                return Err(FAILURE.into());
+            }
+
+            let content_type = resp
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+
+            // Graceful fallback if upstream ignores `stream: true` and returns JSON.
+            if !content_type.contains("text/event-stream") {
+                let mut buf = Vec::new();
+                while let Some(chunk) = resp.chunk().await.map_err(|_| FAILURE.to_string())? {
+                    if buf.len() + chunk.len() > MAX_RESPONSE_BYTES {
+                        return Err(FAILURE.into());
+                    }
+                    buf.extend_from_slice(&chunk);
+                }
+                let result = parse_lyber_result(&buf, max_tokens)?;
+                let (tx, rx) = mpsc::channel(16);
+                for block in result.content {
+                    if let AssistantBlock::Text(t) = block {
+                        if !t.text.is_empty() {
+                            let _ = tx.send(ModelStreamEvent::TextDelta(t.text)).await;
+                        }
+                    }
+                }
+                let _ = tx
+                    .send(ModelStreamEvent::Done {
+                        stop_reason: result.stop_reason,
+                        usage: result.usage,
+                    })
+                    .await;
+                return Ok(rx);
+            }
+
+            let (tx, rx) = mpsc::channel(64);
+            let deadline = tokio::time::Instant::now() + limit;
+            tokio::spawn(async move {
+                let mut carry: Vec<u8> = Vec::new();
+                let mut total_bytes: usize = 0;
+                let mut emitted_chars: usize = 0;
+                let mut stop_reason = StopReason::EndTurn;
+                let mut measured_usage: Option<TokenUsage> = None;
+                let mut saw_done = false;
+
+                let process_line = |line: &str,
+                                    stop_reason: &mut StopReason,
+                                    measured_usage: &mut Option<TokenUsage>|
+                 -> Result<(Option<String>, bool), String> {
+                    let trimmed = line.trim();
+                    if !trimmed.starts_with("data:") {
+                        return Ok((None, false));
+                    }
+                    let data = trimmed[5..].trim();
+                    if data.is_empty() {
+                        return Ok((None, false));
+                    }
+                    if data == "[DONE]" {
+                        return Ok((None, true));
+                    }
+                    let val: Value = match serde_json::from_str(data) {
+                        Ok(v) => v,
+                        Err(_) => return Ok((None, false)),
+                    };
+                    let Some(obj) = val.as_object() else {
+                        return Ok((None, false));
+                    };
+                    if let Some(usage_obj) = obj.get("usage").and_then(Value::as_object) {
+                        let parsed = parse_lyber_usage_obj(usage_obj, max_tokens)?;
+                        *measured_usage = Some(parsed);
+                    }
+                    let mut delta_text = None;
+                    if let Some(choice) = obj
+                        .get("choices")
+                        .and_then(Value::as_array)
+                        .and_then(|arr| arr.first())
+                        .and_then(Value::as_object)
+                    {
+                        if let Some(fr) = choice.get("finish_reason").and_then(Value::as_str) {
+                            if let Some(mapped) = parse_lyber_stop_reason(fr) {
+                                *stop_reason = mapped;
+                            }
+                        }
+                        if let Some(text) = choice
+                            .get("delta")
+                            .and_then(Value::as_object)
+                            .and_then(|d| d.get("content"))
+                            .and_then(Value::as_str)
+                        {
+                            if !text.is_empty() {
+                                delta_text = Some(text.to_string());
+                            }
+                        }
+                    }
+                    Ok((delta_text, false))
+                };
+
+                while !saw_done {
+                    let next = tokio::time::timeout_at(deadline, resp.chunk()).await;
+                    let chunk = match next {
+                        Ok(Ok(Some(c))) => c,
+                        Ok(Ok(None)) => break,
+                        Ok(Err(_)) | Err(_) => {
+                            let _ = tx.send(ModelStreamEvent::Error(FAILURE.into())).await;
+                            return;
+                        }
+                    };
+                    total_bytes = total_bytes.saturating_add(chunk.len());
+                    if total_bytes > MAX_RESPONSE_BYTES {
+                        let _ = tx.send(ModelStreamEvent::Error(FAILURE.into())).await;
+                        return;
+                    }
+                    carry.extend_from_slice(&chunk);
+                    while let Some(pos) = carry.iter().position(|&b| b == b'\n') {
+                        let line_bytes: Vec<u8> = carry.drain(..=pos).collect();
+                        let line = String::from_utf8_lossy(&line_bytes);
+                        match process_line(&line, &mut stop_reason, &mut measured_usage) {
+                            Ok((Some(delta), done)) => {
+                                emitted_chars = emitted_chars.saturating_add(delta.len());
+                                if tx.send(ModelStreamEvent::TextDelta(delta)).await.is_err() {
+                                    return;
+                                }
+                                if done {
+                                    saw_done = true;
+                                    break;
+                                }
+                            }
+                            Ok((None, true)) => {
+                                carry.clear();
+                                saw_done = true;
+                                break;
+                            }
+                            Ok((None, false)) => {}
+                            Err(err) => {
+                                let _ = tx.send(ModelStreamEvent::Error(err)).await;
+                                return;
+                            }
+                        }
+                    }
+                }
+
+                if !saw_done && !carry.is_empty() {
+                    let tail = String::from_utf8_lossy(&carry);
+                    if !tail.trim().is_empty() {
+                        if let Ok((Some(delta), _)) =
+                            process_line(&tail, &mut stop_reason, &mut measured_usage)
+                        {
+                            emitted_chars = emitted_chars.saturating_add(delta.len());
+                            if tx.send(ModelStreamEvent::TextDelta(delta)).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                }
+
+                let final_usage = measured_usage.unwrap_or(TokenUsage {
+                    input: estimated_input,
+                    output: ((emitted_chars.div_ceil(4)) as u64).min(max_tokens).max(1),
+                    cache_read: 0,
+                    cache_write: 0,
+                });
+                let _ = tx
+                    .send(ModelStreamEvent::Done {
+                        stop_reason,
+                        usage: final_usage,
+                    })
+                    .await;
+            });
+
+            Ok(rx)
         })
     }
 
@@ -525,5 +796,115 @@ mod tests {
             }
         );
         assert_eq!(parsed.content.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn lyber_infer_stream_emits_deltas_incrementally_and_parses_usage() {
+        use axum::body::Body;
+        use axum::http::StatusCode;
+        use axum::response::Response;
+        use axum::routing::post;
+        use axum::Router;
+        use bytes::Bytes;
+        use std::sync::Arc;
+        use tokio::sync::Notify;
+
+        let gate = Arc::new(Notify::new());
+        let gate_srv = gate.clone();
+
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                let gate = gate_srv.clone();
+                async move {
+                    let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(16);
+                    tokio::spawn(async move {
+                        let _ = tx
+                            .send(Ok(Bytes::from_static(
+                                b"data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Hello\"}}]}\n\n",
+                            )))
+                            .await;
+                        // Wait until the client proves it already received chunk 1!
+                        gate.notified().await;
+                        let _ = tx
+                            .send(Ok(Bytes::from_static(
+                                b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\" live!\"}}]}\n\n",
+                            )))
+                            .await;
+                        let _ = tx
+                            .send(Ok(Bytes::from_static(
+                                b"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1000,\"completion_tokens\":12,\"prompt_tokens_details\":{\"cached_tokens\":200}}}\n\ndata: [DONE]\n\n",
+                            )))
+                            .await;
+                    });
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header("content-type", "text/event-stream; charset=utf-8")
+                        .body(Body::new(crate::service::ChannelBody::new(rx)))
+                        .unwrap()
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let cfg = LyberConfig {
+            api_key: Zeroizing::new("test-key".into()),
+            model: "deepseek-v4.1-flash".into(),
+            completions_url: Url::parse(&format!("http://{addr}/v1/chat/completions")).unwrap(),
+            max_output_tokens: 64,
+            max_cost_micro_usdc: None,
+        };
+        let model = LyberModel::new(cfg).unwrap();
+        let req = parse_request(
+            Dialect::Chat,
+            &json!({
+                "model": "deepseek-v4.1-flash",
+                "stream": true,
+                "max_tokens": 64,
+                "messages": [{ "role": "user", "content": "Say hello live" }]
+            }),
+        )
+        .unwrap();
+
+        let mut rx = model
+            .infer_stream(&req, Duration::from_secs(5))
+            .await
+            .unwrap();
+        let first = rx.recv().await.unwrap();
+        match first {
+            ModelStreamEvent::TextDelta(t) => assert_eq!(t, "Hello"),
+            other => panic!("expected first TextDelta, got {other:?}"),
+        }
+        // Release chunk 2 ONLY after proving chunk 1 arrived incrementally.
+        gate.notify_one();
+
+        let second = rx.recv().await.unwrap();
+        match second {
+            ModelStreamEvent::TextDelta(t) => assert_eq!(t, " live!"),
+            other => panic!("expected second TextDelta, got {other:?}"),
+        }
+
+        let done = rx.recv().await.unwrap();
+        match done {
+            ModelStreamEvent::Done { stop_reason, usage } => {
+                assert_eq!(stop_reason, StopReason::EndTurn);
+                assert_eq!(
+                    usage,
+                    TokenUsage {
+                        input: 800,
+                        output: 12,
+                        cache_read: 200,
+                        cache_write: 0,
+                    }
+                );
+            }
+            other => panic!("expected Done, got {other:?}"),
+        }
+        server_task.abort();
     }
 }

@@ -28,6 +28,7 @@ pub fn derive_pq_channel_id(
 
 pub const ROUTER_START_PATH: &str = "/v1/router/start";
 pub const ROUTER_RELEASE_PATH: &str = "/v1/router/release";
+pub const ROUTER_STREAM_PATH: &str = "/v1/router/stream";
 pub const CUMULATIVE_HEADER: &str = "x-router-cumulative";
 pub const PAID_PATHS: [&str; 3] = ["/v1/messages", "/v1/chat/completions", "/v1/responses"];
 
