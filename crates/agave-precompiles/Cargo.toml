@@ -1,0 +1,82 @@
+[package]
+publish = false
+edition = "2024"
+rust-version = "1.97.1"
+name = "agave-precompiles"
+version = "4.3.2"
+authors = ["Anza Maintainers <maintainers@anza.xyz>"]
+build = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "Solana precompiled programs."
+homepage = "https://anza.xyz/"
+documentation = "https://docs.rs/agave-precompiles"
+readme = false
+license = "Apache-2.0"
+repository = "https://github.com/anza-xyz/agave"
+resolver = "2"
+
+[package.metadata.docs.rs]
+targets = ["x86_64-unknown-linux-gnu"]
+all-features = true
+rustdoc-args = ["--cfg=docsrs"]
+
+[features]
+agave-unstable-api = []
+
+[lib]
+name = "agave_precompiles"
+path = "src/lib.rs"
+
+[dependencies.agave-feature-set]
+version = "=4.3.2"
+features = ["agave-unstable-api"]
+
+[dependencies.bincode]
+version = "1.3.3"
+
+[dependencies.solana-ed25519]
+version = "=0.3.0"
+
+[dependencies.libsecp256k1]
+version = "0.7.2"
+features = [
+    "std",
+    "static-context",
+    "hmac",
+]
+default-features = false
+
+[dependencies.openssl]
+version = "0.10"
+
+[dependencies.solana-ed25519-program]
+version = "3.0.0"
+
+[dependencies.solana-keccak-hasher]
+version = "3.1.0"
+features = ["sha3"]
+
+[dependencies.solana-message]
+version = "4.5.0"
+
+[dependencies.solana-precompile-error]
+version = "3.0.0"
+
+[dependencies.solana-pubkey]
+version = "4.3.0"
+default-features = false
+
+[dependencies.solana-sdk-ids]
+version = "3.1.0"
+
+[dependencies.solana-secp256k1-program]
+version = "3.0.1"
+features = ["serde"]
+
+[dependencies.solana-secp256r1-program]
+version = "3.0.0"
+features = ["openssl-vendored"]

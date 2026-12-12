@@ -22,7 +22,7 @@ anchor-lang = "=2.0.0-rc.4"
 anchor-spl = "=2.0.0-rc.4"
 
 [dev-dependencies]
-litesvm = { version = "=0.18.2", features = ["precompiles"] }
+litesvm = { version = "=0.18.4", features = ["precompiles"] }
 solana-clock = "~3.2.0"
 solana-instruction = "~3.5.0"
 solana-keypair = "3.1.2"

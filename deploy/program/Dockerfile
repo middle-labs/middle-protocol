@@ -40,6 +40,7 @@ RUN cargo install --git https://github.com/solana-foundation/anchor avm --locked
 WORKDIR /workspace
 COPY Anchor.toml Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY programs/inference_marketplace programs/inference_marketplace
+COPY crates/agave-precompiles crates/agave-precompiles
 COPY crates/test-multisig-proxy crates/test-multisig-proxy
 COPY crates/untethered-protocol crates/untethered-protocol
 COPY crates/untethered-nitro crates/untethered-nitro

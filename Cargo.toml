@@ -1,4 +1,5 @@
 [workspace]
+exclude = ["crates/agave-precompiles"]
 members = [
     "programs/inference_marketplace",
     "crates/test-multisig-proxy",
@@ -13,3 +14,6 @@ resolver = "2"
 overflow-checks = true
 lto = "fat"
 codegen-units = 1
+
+[patch.crates-io]
+agave-precompiles = { path = "crates/agave-precompiles" }

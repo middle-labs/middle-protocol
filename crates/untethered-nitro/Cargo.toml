@@ -13,11 +13,11 @@ path = "src/main.rs"
 [dependencies]
 base64 = "0.22"
 clap = { version = "4.5", features = ["derive"] }
-ecdsa = { version = "0.16", features = ["verifying", "signing", "der"] }
+ecdsa = { version = "0.17", features = ["der"] }
 hex = "0.4"
 libc = "0.2"
-p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
-p384 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
+p256 = { version = "0.14", features = ["ecdsa", "pkcs8"] }
+p384 = { version = "0.14", features = ["ecdsa", "pkcs8"] }
 rand = "0.8"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "aws_lc_rs", "pem"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std"] }
