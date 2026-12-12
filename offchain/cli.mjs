@@ -519,7 +519,7 @@ async function main() {
     'set-circuit-breaker', 'withdraw-fees', 'withdraw-fees-rings', 'set-curator', 'define-label', 'labels',
     'label', 'unlabel', 'provider-info', 'label-history', 'verify-evidence', 'open', 'open-rings',
     'register-rings', 'cashout-rings', 'transfer-rings', 'split-rings', 'rings-export-audit', 'rings-audit',
-    'infer', 'serve', 'export-voucher', 'settle', 'settle-rings', 'reclaim', 'reclaim-rings']);
+    'infer', 'serve', 'export-voucher', 'top-up', 'settle', 'settle-rings', 'reclaim', 'reclaim-rings']);
   if (!supported.has(command)) throw new Error('Unknown command. Run npm run market -- help');
   const { program, wallet, keyBytes } = await makeProgram(values, !readOnly);
   try {

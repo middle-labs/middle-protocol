@@ -936,3 +936,10 @@ test('voucherMessage matches shared cross-language conformance vectors', () => {
     assert.equal(actual, entry.expectedMessageHex, entry.name);
   }
 });
+
+test('channel renewal reaches the signer check without sending a transaction', () => {
+  const cli = new URL('./cli.mjs', import.meta.url).pathname;
+  assert.throws(() => execFileSync(process.execPath, [cli, 'top-up', '--ttl', '600'], {
+    env: { ...process.env, ANCHOR_WALLET: '' }, stdio: 'pipe',
+  }), (error) => error.status === 1 && /Set ANCHOR_WALLET or --wallet/.test(error.stderr.toString()));
+});
