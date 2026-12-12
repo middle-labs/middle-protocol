@@ -4,6 +4,8 @@
 
 Clients can use the Anthropic or OpenAI SDK with the buyer's REST bridge. The scoped SDKs also provide the authenticated transport in-process. The buyer supplies a funded channel, its wallet signer, a maximum USDC charge per call, and an explicit privacy tier. The provider uses one measured local model service for both wire formats.
 
+The Rust Lyber adapter forwards an optional `reasoning_effort` on Chat Completions requests, including streams. Omit it to use the model default. On models that support it, `"none"` skips reasoning before the visible reply. Check the upstream model’s supported values before selecting an effort. The output limit still applies to the complete generation.
+
 ## Shape
 
 - `packages/protocol` owns the Effect schemas, manifest commitment, disjoint token billing, the charge rule and the two router paths.

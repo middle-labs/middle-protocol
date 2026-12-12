@@ -13,6 +13,19 @@ pub enum Dialect {
     Responses,
 }
 
+/// Optional Chat Completions hint. Model support varies by provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReasoningEffort {
+    None,
+    Minimal,
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TextBlock {
     #[serde(rename = "type")]
@@ -91,6 +104,8 @@ pub struct InferenceRequest {
     pub include_usage: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<ReasoningEffort>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub top_p: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -706,6 +721,13 @@ fn parse_internal(
             2.0
         },
     )?;
+    let reasoning_effort = match (dialect, body.get("reasoning_effort")) {
+        (Dialect::Chat, Some(value)) if !value.is_null() => Some(
+            serde_json::from_value(value.clone())
+                .map_err(|_| bad("Unsupported reasoning_effort"))?,
+        ),
+        _ => None,
+    };
     let top_p = optional_number(body.get("top_p"), "top_p", 1.0)?;
     let disable_parallel = if dialect == Dialect::Anthropic {
         match body.get("tool_choice") {
@@ -770,6 +792,7 @@ fn parse_internal(
         stream,
         include_usage,
         temperature,
+        reasoning_effort,
         top_p,
         stop_sequences,
         tool_choice,
@@ -1420,6 +1443,26 @@ mod tests {
                 cache_read: 13,
                 cache_write: 17,
             },
+        }
+    }
+
+    #[test]
+    fn chat_effort_is_optional_and_validated() {
+        let mut body = json!({"model":"example", "messages":[{"role":"user","content":"Hi"}]});
+        let parse = |input: &Value| parse_request(Dialect::Chat, input);
+        assert!(parse(&body).unwrap().reasoning_effort.is_none());
+        body["reasoning_effort"] = Value::Null;
+        assert!(parse(&body).unwrap().reasoning_effort.is_none());
+        for value in ["none", "minimal", "low", "medium", "high", "xhigh", "max"] {
+            body["reasoning_effort"] = json!(value);
+            assert_eq!(
+                json!(parse(&body).unwrap().reasoning_effort.unwrap()),
+                value
+            );
+        }
+        for invalid in [json!("unknown"), json!(true), json!({"level": "high"})] {
+            body["reasoning_effort"] = invalid;
+            assert!(parse(&body).is_err());
         }
     }
 
