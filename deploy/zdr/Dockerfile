@@ -2,6 +2,7 @@ FROM node:24.22.1-bookworm-slim@sha256:be8204d4bd327363357f532187b752ff62759c31b
 WORKDIR /router
 COPY package.json package-lock.json tsconfig.json tsconfig.base.json ./
 COPY packages/ packages/
+COPY vendor/node-crypto-only/ vendor/node-crypto-only/
 COPY apps/api/ apps/api/
 RUN npm ci --ignore-scripts --no-audit --no-fund \
     && npm run build \

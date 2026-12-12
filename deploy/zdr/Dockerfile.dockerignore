@@ -19,3 +19,7 @@
 !deploy/zdr/
 !deploy/zdr/start.sh
 !deploy/zdr/model.mjs
+!vendor/
+!vendor/node-crypto-only/
+!vendor/node-crypto-only/package.json
+!vendor/node-crypto-only/index.cjs

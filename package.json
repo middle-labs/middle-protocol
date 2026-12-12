@@ -21,7 +21,8 @@
     "@anchor-lang/core": "2.0.0-rc.4",
     "@heliuslabs/spr": "0.9.0-alpha",
     "@solana/kit": "8.6.0",
-    "@solana-program/token": "0.16.1"
+    "@solana-program/token": "0.16.1",
+    "elliptic": "file:vendor/node-crypto-only"
   },
   "workspaces": [
     "packages/*",
@@ -34,6 +35,9 @@
   "overrides": {
     "@anchor-lang/core": {
       "toml": "5.0.1"
+    },
+    "@phala/dcap-qvl@0.6.6": {
+      "elliptic": "$elliptic"
     }
   }
 }
