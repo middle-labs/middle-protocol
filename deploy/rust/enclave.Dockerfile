@@ -13,7 +13,7 @@ COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates/ crates/
 COPY programs/ programs/
 COPY offchain/tee-nitro-root.pem offchain/tee-nitro-root.pem
-RUN cargo build --locked --release -p untethered-router -p untethered-nitro
+RUN RUSTFLAGS='--cfg curve25519_dalek_backend="serial"' cargo build --locked --release -p untethered-router -p untethered-nitro
 
 FROM debian:bookworm-slim@sha256:98f4b71de414932439ac6ac690d7060df1f27161073c5036a7553723881bffbe
 RUN apt-get update && apt-get install -y --no-install-recommends \

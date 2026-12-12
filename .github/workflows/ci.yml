@@ -64,3 +64,22 @@ jobs:
           fetch-depth: 0
       - name: Run open-source gitleaks CLI
         run: docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.24.2 detect --source /repo --redact --verbose
+
+  provider-dependencies:
+    name: Nitro lockfile and CLI dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: npm audit --include=dev --audit-level=low
+      - uses: dtolnay/rust-toolchain@01e2821fc38dbca62c2557c927b33938a2e005fd
+        with:
+          toolchain: 1.98.1
+      - run: cargo install cargo-audit --version 0.23.0 --locked
+      - run: cargo audit --file offchain/provider.nsm.lock
