@@ -159,6 +159,9 @@ impl LyberModel {
         body.insert("model".into(), json!(self.config.model));
         body.insert("messages".into(), Value::Array(messages));
         body.insert("max_tokens".into(), json!(max_tokens));
+        if let Some(effort) = request.reasoning_effort {
+            body.insert("reasoning_effort".into(), json!(effort));
+        }
         if let Some(temp) = request.temperature {
             body.insert("temperature".into(), json!(temp));
         }
@@ -764,6 +767,7 @@ mod tests {
         assert_eq!(limit, 64);
         assert_eq!(body["model"], "deepseek-v4.1-flash-1017-abliterated");
         assert_eq!(body["max_tokens"], 64);
+        assert!(body.get("reasoning_effort").is_none());
         assert_eq!(body["max_cost_micro_usdc"], 400_000);
         assert!(estimate_tokens(&req) > 4);
 
@@ -814,9 +818,11 @@ mod tests {
 
         let app = Router::new().route(
             "/v1/chat/completions",
-            post(move || {
+            post(move |axum::Json(body): axum::Json<Value>| {
                 let gate = gate_srv.clone();
                 async move {
+                    assert_eq!(body["reasoning_effort"], "none");
+                    assert_eq!(body["stream_options"]["include_usage"], true);
                     let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(16);
                     tokio::spawn(async move {
                         let _ = tx
@@ -865,6 +871,7 @@ mod tests {
             &json!({
                 "model": "deepseek-v4.1-flash",
                 "stream": true,
+                "reasoning_effort": "none",
                 "max_tokens": 64,
                 "messages": [{ "role": "user", "content": "Say hello live" }]
             }),
