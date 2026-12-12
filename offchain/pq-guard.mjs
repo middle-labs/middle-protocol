@@ -6,11 +6,12 @@
  *   - Winternitz base w = 16, LEN1 = 64, LEN2 = 3, WOTS_LEN = 67 (2,144B sig)
  *   - Height 1..=10 Merkle tree (up to 1,024 one-time governance approvals)
  *   - Pure Node.js `node:crypto` SHA-256 (zero external npm dependencies)
- *   - Air-gapped keygen (`keygen`), deterministic signing (`sign`), and verification (`verify`)
+ *   - Air-gapped keygen (`keygen`), deterministic signing (`sign`), and local verification
  */
 
 import { createHash, randomBytes } from "node:crypto";
-import { writeFileSync, readFileSync, chmodSync } from "node:fs";
+import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const WOTS_MAX_STEP = 15;
@@ -318,62 +319,72 @@ export function generateKeypair(treeHeight = 10) {
   };
 }
 
-// CLI entrypoint when invoked directly: `node offchain/pq-guard.mjs <keygen|sign|verify>`
-const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
-if (isMain) {
+// A crash can burn a leaf. Never release a proof until the new high-water mark is durable.
+function signOnce(path, hash, leaf) {
+  if (!/^[a-fA-F0-9]{64}$/.test(hash)) throw new Error("Expected a 32-byte action hash");
+  const lock = path + ".lock";
+  mkdirSync(lock, { mode: 0o700 });
+  try {
+    const meta = lstatSync(path);
+    if (!meta.isFile() || meta.nlink !== 1 || (meta.mode & 0o077)) {
+      throw new Error("Expected a private, single-link key file with mode 0600");
+    }
+    let key;
+    try {
+      key = JSON.parse(readFileSync(path, "utf8"));
+    } catch {
+      throw new Error("Cannot read PQ guard key state");
+    }
+    if (key.version !== 1 || key.algorithm !== "XMSS-SHA2-256-W16-PQGUARD" ||
+        !isValidTreeHeight(key.treeHeight) || key.maxLeaves !== 2 ** key.treeHeight ||
+        !Number.isSafeInteger(key.nextLeafIndex) || key.nextLeafIndex < 0 ||
+        ![key.masterSeedHex, key.pubSeedHex, key.merkleRootHex].every(v => typeof v === "string" && /^[a-f0-9]{64}$/.test(v))) {
+      throw new Error("Invalid PQ guard key state");
+    }
+    const leafIndex = leaf === undefined ? key.nextLeafIndex : Number(leaf);
+    if (!Number.isSafeInteger(leafIndex) || leafIndex < key.nextLeafIndex || leafIndex >= key.maxLeaves) {
+      throw new Error("Leaf already reserved or outside the tree");
+    }
+    const masterSeed = Buffer.from(key.masterSeedHex, "hex");
+    const pubSeed = Buffer.from(key.pubSeedHex, "hex");
+    const tree = buildMerkleTree(masterSeed, pubSeed, key.treeHeight);
+    if (tree.merkleRoot.toString("hex") !== key.merkleRootHex) throw new Error("PQ guard root mismatch");
+    key.nextLeafIndex = leafIndex + 1;
+    const next = path + ".next";
+    writeFileSync(next, JSON.stringify(key, null, 2) + "\n", { mode: 0o600, flag: "wx", flush: true });
+    renameSync(next, path);
+    const dir = openSync(dirname(path), "r");
+    try {
+      fsyncSync(dir);
+    } finally {
+      closeSync(dir);
+    }
+    const proof = signAction(masterSeed, pubSeed, tree, leafIndex, Buffer.from(hash, "hex"));
+    return {
+      leafIndex, actionHashHex: hash.toLowerCase(), proofBytes: proof.length, proofHex: proof.toString("hex"),
+      chunks: chunkProof(proof).map((c) => ({ offset: c.offset, hex: c.data.toString("hex") })),
+    };
+  } finally {
+    rmdirSync(lock);
+  }
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const [cmd, ...rest] = process.argv.slice(2);
   const flags = {};
   for (let i = 0; i < rest.length; i += 2) {
+    if (!rest[i + 1]) throw new Error("Missing option value");
     flags[rest[i].replace(/^--/, "")] = rest[i + 1];
   }
-  if (cmd === "keygen") {
-    const height = Number(flags.height ?? "10");
-    const kp = generateKeypair(height);
-    if (flags.out) {
-      writeFileSync(flags.out, `${JSON.stringify(kp, null, 2)}\n`, { mode: 0o600 });
-      chmodSync(flags.out, 0o600);
-      console.log(
-        JSON.stringify({
-          written: flags.out,
-          treeHeight: kp.treeHeight,
-          maxLeaves: kp.maxLeaves,
-          pubSeedHex: kp.pubSeedHex,
-          merkleRootHex: kp.merkleRootHex,
-        }),
-      );
-    } else {
-      console.log(JSON.stringify(kp, null, 2));
-    }
-  } else if (cmd === "sign") {
-    if (!flags.key || !flags["action-hash"]) {
-      console.error(
-        "Usage: node offchain/pq-guard.mjs sign --key <key.json> --action-hash <64-hex> [--leaf <idx>]",
-      );
-      process.exit(1);
-    }
-    const key = JSON.parse(readFileSync(flags.key, "utf8"));
-    const leafIndex = flags.leaf !== undefined ? Number(flags.leaf) : key.nextLeafIndex;
-    const masterSeed = Buffer.from(key.masterSeedHex, "hex");
-    const pubSeed = Buffer.from(key.pubSeedHex, "hex");
-    const actionHash = Buffer.from(flags["action-hash"], "hex");
-    const tree = buildMerkleTree(masterSeed, pubSeed, key.treeHeight);
-    const proof = signAction(masterSeed, pubSeed, tree, leafIndex, actionHash);
-    // Persist incremented nextLeafIndex to prevent accidental one-time key reuse.
-    if (leafIndex >= key.nextLeafIndex) {
-      key.nextLeafIndex = leafIndex + 1;
-      writeFileSync(flags.key, `${JSON.stringify(key, null, 2)}\n`, { mode: 0o600 });
-    }
-    console.log(
-      JSON.stringify({
-        leafIndex,
-        actionHashHex: actionHash.toString("hex"),
-        proofBytes: proof.length,
-        proofHex: proof.toString("hex"),
-        chunks: chunkProof(proof).map((c) => ({ offset: c.offset, hex: c.data.toString("hex") })),
-      }),
-    );
+  if (cmd === "keygen" && flags.out) {
+    const kp = generateKeypair(Number(flags.height ?? "10"));
+    writeFileSync(flags.out, JSON.stringify(kp, null, 2) + "\n", { mode: 0o600, flag: "wx", flush: true });
+    const { treeHeight, maxLeaves, pubSeedHex, merkleRootHex } = kp;
+    console.log(JSON.stringify({ written: flags.out, treeHeight, maxLeaves, pubSeedHex, merkleRootHex }));
+  } else if (cmd === "sign" && flags.key && flags["action-hash"]) {
+    console.log(JSON.stringify(signOnce(flags.key, flags["action-hash"], flags.leaf)));
   } else {
-    console.error("Usage: node offchain/pq-guard.mjs <keygen|sign>");
-    process.exit(1);
+    console.error("Usage: pq-guard.mjs keygen --out FILE [--height N] | sign --key FILE --action-hash HEX [--leaf N]");
+    process.exitCode = 1;
   }
 }

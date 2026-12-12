@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { Cause, Effect } from "effect";
 import { asU64, type SignedIntent, type Voucher } from "@untethered-router/client";
+import { routerFetch } from "@untethered-router/transport";
 import type { HttpHandler } from "./http.js";
 import { PaymentRefused, PaymentUnavailable, type PaymentAuthorizer } from "./service.js";
 
@@ -46,7 +47,7 @@ export function connectPaymentService(endpoint: string, token: string): PaymentA
     commit(intent, amount, voucher) {
       return Effect.gen(function* () {
         const response = yield* Effect.tryPromise({
-          try: () => fetch(new URL("/commit", base), {
+          try: () => routerFetch(new URL("/commit", base), {
             method: "POST",
             headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
             body: JSON.stringify({ intent, amount: String(amount), voucher }),

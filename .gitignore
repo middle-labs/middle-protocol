@@ -6,6 +6,9 @@ __pycache__/
 *.eif
 *.sqlite*
 *.keypair.json
+*.pq.pem
+*.pq.json
+*.pq.json.next
 .env
 /packages/*/dist/
 /packages/transport/native/

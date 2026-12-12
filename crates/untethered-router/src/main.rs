@@ -520,6 +520,12 @@ async fn main() -> ExitCode {
     let _ = untethered_nitro::pq_preferred_crypto_provider().install_default();
     harden_process();
     let cli = Cli::parse();
+    for name in ["ROUTER_TLS_REQUIRE_PQ", "ROUTER_REQUIRE_PQ_VOUCHERS"] {
+        if let Err(err) = untethered_nitro::pq::required_from_env(name) {
+            eprintln!("Router startup failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    }
     let res = match cli.command {
         Command::Serve {
             attested_vsock_port,

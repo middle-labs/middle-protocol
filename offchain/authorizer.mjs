@@ -1,3 +1,4 @@
+import { requirePqVouchers, verifyPqPayment } from './pq-voucher.mjs';
 import { createServer } from 'node:net';
 import { DatabaseSync } from 'node:sqlite';
 import { address } from '@solana/kit';
@@ -50,19 +51,21 @@ export function openVoucherStore(path) {
   };
 }
 
-export async function authorize(program, network, manifest, store, value) {
+export async function authorize(program, network, manifest, store, value, required = requirePqVouchers()) {
   if (!exactFields(value, ['network', 'program', 'provider', 'channel', 'voucher']) ||
     value.network !== network || value.program !== program.address || value.provider !== manifest.provider) {
     return false;
   }
   const channel = address(value.channel);
-  const { cumulative, signature } = readVoucher(value.voucher);
+  const { pqPublicKey, pqSalt, pqSignature, ...settlement } = value.voucher;
+  const { cumulative, signature } = readVoucher(settlement);
   const [config, record, state] = await fetchPaidContext(program, channel, manifest, network);
   checkChannel(config, record, state, manifest, unixNow());
   if (cumulative > state.deposit || !await verifyVoucher(network, program.address, channel, state, cumulative, signature)) {
     return false;
   }
-  return store.accept(network, program.address, channel, value.voucher, state.settled, units(manifest.priceUnits));
+  verifyPqPayment(network, program.address, channel, state, value.voucher, required);
+  return store.accept(network, program.address, channel, settlement, state.settled, units(manifest.priceUnits));
 }
 
 function response(authorized) {

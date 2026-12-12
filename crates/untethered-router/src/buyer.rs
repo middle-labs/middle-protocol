@@ -132,7 +132,7 @@ impl KeypairWallet {
         if values.len() != 64 {
             return Err(ChainError::Invalid("Invalid buyer keypair".into()));
         }
-        let mut secret = [0u8; 32];
+        let mut secret = Zeroizing::new([0u8; 32]);
         secret.copy_from_slice(&values[..32]);
 
         let signing = SigningKey::from_bytes(&secret);
@@ -166,7 +166,7 @@ impl KeypairWallet {
                 }
                 Some(signer)
             }
-            (None, None) => None,
+            (None, None) if !crate::pq_voucher::require_pq_vouchers_from_env() => None,
             _ => {
                 secret.zeroize();
                 return Err(ChainError::Invalid(
@@ -175,7 +175,7 @@ impl KeypairWallet {
             }
         };
         Ok(Self {
-            secret,
+            secret: *secret,
             chain_genesis,
             program_id,
             channel_id_key,

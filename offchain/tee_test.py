@@ -107,6 +107,18 @@ class TransportTest(unittest.TestCase):
         self.assertFalse(worker_thread.is_alive())
         return result, authorization_calls, worker_errors, b"".join(seen)
 
+    def test_pq_voucher_reaches_authorizer_intact(self):
+        voucher = {**VOUCHER, "pqPublicKey": "A" * 3456, "pqSalt": "ab" * 32,
+                   "pqSignature": "A" * 6170 + "=="}
+        request = {"prompt": "positive " * 900, "voucher": voucher}
+        result, calls, errors, _ = self.round_trip(request=request)
+        self.assertEqual(errors, [])
+        self.assertEqual(calls, [(CONTEXT, voucher)])
+        self.assertIsInstance(result, dict)
+        del voucher["pqSignature"]
+        with self.assertRaises(tee.Rejected):
+            tee.check_request(request)
+
     def test_paid_session_and_probe(self):
         result, calls, errors, seen = self.round_trip()
         self.assertEqual(result["label"], "positive")

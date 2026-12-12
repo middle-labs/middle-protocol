@@ -1,4 +1,8 @@
 import test from "node:test";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
@@ -91,4 +95,24 @@ test("wotsDigits checksum protects against partial chain forgery", () => {
   assert.deepEqual([...dZero.slice(64)], [3, 12, 0]);
   // All-0xff hash has min checksum 0 -> [0, 0, 0]
   assert.deepEqual([...dFf.slice(64)], [0, 0, 0]);
+});
+
+test("offline signer reserves each leaf once and never prints the seed", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pq-guard-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const key = join(dir, "guard.json");
+  const cli = (...args) => JSON.parse(execFileSync(process.execPath, ["offchain/pq-guard.mjs", ...args], { stdio: "pipe" }));
+  const generate = () => cli("keygen", "--height", "1", "--out", key);
+  const sign = (...args) => cli("sign", "--key", key, "--action-hash", GOLDEN_ACTION_HASH_HEX, ...args);
+  assert.throws(() => cli("keygen", "--height", "1"));
+  assert.equal(generate().masterSeedHex, undefined);
+  assert.throws(generate);
+  mkdirSync(key + ".lock");
+  assert.throws(sign);
+  rmdirSync(key + ".lock");
+  assert.equal(sign().leafIndex, 0);
+  assert.throws(() => sign("--leaf", "0"));
+  assert.equal(sign().leafIndex, 1);
+  assert.throws(sign);
+  assert.equal(JSON.parse(readFileSync(key, "utf8")).nextLeafIndex, 2);
 });

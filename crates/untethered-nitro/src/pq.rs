@@ -61,10 +61,20 @@ pub fn is_post_quantum_kx_group(group: NamedGroup) -> bool {
 
 /// Returns true when `ROUTER_TLS_REQUIRE_PQ` requests hard-failing non-PQ handshakes.
 pub fn require_pq_from_env() -> bool {
-    std::env::var("ROUTER_TLS_REQUIRE_PQ")
-        .ok()
-        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-        .unwrap_or(false)
+    required_from_env("ROUTER_TLS_REQUIRE_PQ").unwrap_or(true)
+}
+
+/// Reject typos at startup. Library callers with boolean policies fail closed.
+pub fn required_from_env(name: &str) -> Result<bool, String> {
+    match std::env::var(name) {
+        Err(std::env::VarError::NotPresent) => Ok(false),
+        Ok(value) => match value.trim().to_ascii_lowercase().as_str() {
+            "" | "0" | "false" | "no" => Ok(false),
+            "1" | "true" | "yes" => Ok(true),
+            _ => Err(format!("Invalid {name}")),
+        },
+        Err(_) => Err(format!("Invalid {name}")),
+    }
 }
 
 /// Strict post-quantum TLS 1.3 `CryptoProvider` backed by `aws-lc-rs`.

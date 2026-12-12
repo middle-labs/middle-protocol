@@ -1,9 +1,11 @@
 import { Effect } from "effect";
 import { spawn } from "node:child_process";
+import { requiredPolicy } from "./tls.js";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
+export { routerFetch, routerTlsOptions, requiredPolicy } from "./tls.js";
 export { createTinfoilFetch, probeTinfoilEndpoint, TINFOIL_DEPLOYMENT_PATH } from "./tinfoil.js";
 export type { TinfoilEndpoint } from "./tinfoil.js";
 
@@ -138,6 +140,9 @@ function startHelper(config: AttestedEndpoint, endpoint: URL, signal: AbortSigna
 
   const useCustom = config.helperPath !== undefined || config.python !== undefined;
   const rustBin = useCustom ? null : defaultRustBinary();
+  if (!rustBin && requiredPolicy("ROUTER_TLS_REQUIRE_PQ")) {
+    throw new Error("Strict Nitro transport requires the native transport or Rust helper");
+  }
   const [command, args] = rustBin
     ? [rustBin, commonArgs]
     : [

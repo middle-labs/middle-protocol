@@ -5,6 +5,7 @@ import {
   compileTransaction, createTransactionMessage, getBase64EncodedWireTransaction, signTransaction,
   setTransactionMessageFeePayer, setTransactionMessageLifetimeUsingBlockhash,
 } from '@solana/kit';
+import { generatePqKey, loadPqSigner, requirePqVouchers } from './pq-voucher.mjs';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -87,6 +88,7 @@ const usage = `Untethered Router
   provider-info --provider ADDRESS [--operator TEXT] [--jurisdiction XX] [--website https://URL] [--note TEXT] [--authority VAULT_PDA --payer EXECUTOR --export-tx]
   label-history --provider ADDRESS [--limit COUNT]
   verify-evidence --provider ADDRESS --label NAME --file FILE
+  pq-keygen --out FILE  (offline ML-DSA-87 private key and public channel salt)
   open --manifest FILE --amount BASE_UNITS [--ttl SECONDS] [--require-labels NAME,NAME]
   open-rings --manifest FILE --amount BASE_UNITS [--ttl SECONDS] [--require-labels NAME,NAME] [--ephemeral (--ephemeral-out FILE | --ephemeral-wallet FILE) [--fund-gas --gas-fee-payer-wallet RELAYER_FILE --gas-lamports N]] [--network devnet|mainnet]
   register-rings [--network devnet|mainnet]
@@ -305,7 +307,8 @@ async function buildOpen(program, wallet, values, manifest, config) {
   const buyerSequence = await buyerPda(program.address, buyer);
   const sequence = (await fetchOwned(program, 'buyerSequence', buyerSequence, true))?.next ?? 0n;
   const channel = await channelPda(program.address, buyer, sequence);
-  const channelId = randomBytes(32);
+  const pq = await loadPqSigner(await getNetwork(program));
+  const channelId = pq?.channelId ?? randomBytes(32);
   const deposit = units(required(values, 'amount'));
   const minimum = units(isRestManifest(manifest) ? manifest.minimumCharge : manifest.priceUnits);
   if (deposit < minimum) throw new Error('Deposit is below the required minimum');
@@ -325,6 +328,7 @@ async function buildOpen(program, wallet, values, manifest, config) {
   });
   return { open, guards, channel, deposit, summary: {
     channel, provider: manifest.provider, mint, tokenProgram, deposit, expiresAt, feeBps,
+    ...(pq && { pqChannelId: channelId.toString('hex') }),
     ...(values['require-labels'] !== undefined && { requireLabels: parseLabelPolicy(values['require-labels']) }),
     ...(isRestManifest(manifest) && {
       privacyTier: manifest.privacy.tier, prices: manifest.prices, minimumCharge: manifest.minimumCharge,
@@ -509,6 +513,7 @@ async function main() {
   const [command, ...args] = process.argv.slice(2);
   if (!command || command === 'help' || command === '--help') return stdout.write(usage + '\n');
   const { values } = parseArgs({ args, options });
+  if (command === 'pq-keygen') return output(await generatePqKey(required(values, 'out')));
   const readOnly = [
     'list', 'show', 'probe', 'serve', 'labels', 'label-history', 'verify-evidence',
     'export-voucher', 'verify-governance', 'rings-audit',
@@ -996,7 +1001,8 @@ async function run(command, values, program, wallet, keyBytes) {
     process.umask(0o077);
     const store = openVoucherStore(required(values, 'db'));
     const network = await getNetwork(program);
-    serveAuthorizer((value) => authorize(program, network, terms, store, value))
+    const strict = requirePqVouchers();
+    serveAuthorizer((value) => authorize(program, network, terms, store, value, strict))
       .listen(port, '127.0.0.1', () => stderr.write(`Voucher authorizer listening on 127.0.0.1:${port}\n`));
     return;
   }
@@ -1012,9 +1018,13 @@ async function run(command, values, program, wallet, keyBytes) {
     const price = units(terms.priceUnits);
     if (cumulative < state.settled + price) throw new Error('Cumulative amount cannot cover the next request');
     const voucher = await signVoucher(wallet, network, program.address, channel, state, cumulative);
+    const pq = (await loadPqSigner(network))?.bind(program.address, channel, state);
+    if (pq) Object.assign(voucher, {
+      pqPublicKey: pq.pqPublicKey, pqSalt: pq.pqSalt, pqSignature: pq.signVoucher(cumulative),
+    });
     const prompt = await readPrompt();
     const request = json({ prompt, voucher });
-    if (Buffer.byteLength(request) > 16_384) throw new Error('Encoded request exceeds 16 KiB');
+    if (Buffer.byteLength(request) > 32_768) throw new Error('Encoded request exceeds 32 KiB');
     output(await runTee(terms, network, program.address, channel, request));
     return;
   }

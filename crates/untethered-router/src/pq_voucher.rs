@@ -15,10 +15,7 @@ pub const ML_DSA_87_SIGNATURE_LEN: usize = 4627;
 
 /// Returns true when `ROUTER_REQUIRE_PQ_VOUCHERS` enforces ML-DSA-87 voucher co-signatures.
 pub fn require_pq_vouchers_from_env() -> bool {
-    std::env::var("ROUTER_REQUIRE_PQ_VOUCHERS")
-        .ok()
-        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-        .unwrap_or(false)
+    untethered_nitro::pq::required_from_env("ROUTER_REQUIRE_PQ_VOUCHERS").unwrap_or(true)
 }
 
 /// Buyer-side NIST FIPS 204 ML-DSA-87 co-signer bound to `Channel.channel_id`.
@@ -74,9 +71,10 @@ impl PqVoucherSigner {
             }
         }
         let salt = decode_salt_hex(salt_hex)?;
-        let pem =
-            std::fs::read(path).map_err(|_| "Failed to read PQ voucher key file".to_string())?;
-        let mut cur = std::io::Cursor::new(&pem);
+        let pem = zeroize::Zeroizing::new(
+            std::fs::read(path).map_err(|_| "Failed to read PQ voucher key file".to_string())?,
+        );
+        let mut cur = std::io::Cursor::new(pem.as_slice());
         let key = rustls_pemfile::private_key(&mut cur)
             .map_err(|_| "Invalid PQ voucher key PEM".to_string())?
             .ok_or_else(|| "Missing PQ voucher private key in PEM".to_string())?;
@@ -155,6 +153,9 @@ fn decode_salt_hex(raw: &str) -> Result<[u8; 32], String> {
 }
 
 fn decode_exact_b64(encoded: &str, expected_len: usize) -> Result<Vec<u8>, String> {
+    if encoded.len() != expected_len.div_ceil(3) * 4 {
+        return Err("Invalid PQ field length".into());
+    }
     let decoded = BASE64
         .decode(encoded)
         .map_err(|_| "Invalid base64 PQ field".to_string())?;

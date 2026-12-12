@@ -6,6 +6,11 @@ use sha2::{Digest, Sha256};
 
 use crate::manifest::ProtocolError;
 
+// Missing PQ fields mean legacy. Explicit null is a malformed proof.
+fn pq_field<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(Some)
+}
+
 pub const VOUCHER_LENGTH: usize = 156;
 pub const VOUCHER_DOMAIN: [u8; 20] = *b"INFERENCE_CHANNEL_V2";
 pub const PQ_CHANNEL_DOMAIN: &[u8] = b"UNTETHERED_PQ_CHANNEL_V2\0";
@@ -78,13 +83,25 @@ pub struct SignedIntent {
     pub expires_at: u64,
     pub signature: String,
     /// Optional base64-encoded raw ML-DSA-87 public key committed in `Channel.channel_id`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "pq_field",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub pq_public_key: Option<String>,
     /// Optional 64-char lowercase hex 32-byte salt used to derive `Channel.channel_id`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "pq_field",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub pq_salt: Option<String>,
     /// Optional base64-encoded ML-DSA-87 co-signature over `intent_bytes`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "pq_field",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub pq_signature: Option<String>,
 }
 
@@ -110,7 +127,11 @@ pub struct Voucher {
     pub cumulative_units: String,
     pub signature: String,
     /// Optional base64-encoded ML-DSA-87 co-signature over the 156-byte `encode_voucher_message`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "pq_field",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub pq_signature: Option<String>,
 }
 
