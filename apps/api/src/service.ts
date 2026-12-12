@@ -95,18 +95,28 @@ function readIntent(value: unknown, manifestHash: string, now: number, minimumCh
         expiresAt <= now || expiresAt > now + 120_500 || !signatureFormat(signature)) {
       return yield* Effect.fail(new RequestError(400, "Invalid channel spend intent"));
     }
+    const { pqPublicKey, pqSalt, pqSignature } = v;
+    const hasPq = pqPublicKey !== undefined || pqSalt !== undefined || pqSignature !== undefined;
+    if (hasPq && (typeof pqPublicKey !== "string" || pqPublicKey.length !== 3456 ||
+        typeof pqSalt !== "string" || !HASH.test(pqSalt) || typeof pqSignature !== "string" || pqSignature.length !== 6172)) {
+      return yield* Effect.fail(new RequestError(400, "Invalid PQ spend intent"));
+    }
     asU64(baseline);
     if (asU64(maxCharge) < minimumCharge) return yield* Effect.fail(new RequestError(400, "Invalid spend cap"));
-    return { network, program, channel, nonce, path, baseline, maxCharge, expiresAt, signature, manifestHash } as SignedIntent;
+    return { network, program, channel, nonce, path, baseline, maxCharge, expiresAt, signature, manifestHash,
+      ...(hasPq && { pqPublicKey, pqSalt, pqSignature }) } as SignedIntent;
   });
 }
 
 function readVoucher(value: unknown): Effect.Effect<Voucher, RequestError> {
   return Effect.gen(function* () {
-    const { cumulativeUnits, signature } = yield* object(value);
+    const { cumulativeUnits, signature, pqSignature } = yield* object(value);
     asU64(cumulativeUnits);
     if (!signatureFormat(signature)) return yield* Effect.fail(new RequestError(400, "Invalid voucher signature"));
-    return { cumulativeUnits, signature } as Voucher;
+    if (pqSignature !== undefined && (typeof pqSignature !== "string" || pqSignature.length !== 6172)) {
+      return yield* Effect.fail(new RequestError(400, "Invalid PQ voucher"));
+    }
+    return { cumulativeUnits, signature, ...(pqSignature !== undefined && { pqSignature }) } as Voucher;
   });
 }
 

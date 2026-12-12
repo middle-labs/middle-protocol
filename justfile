@@ -48,8 +48,9 @@ unit-test:
     cargo test --locked -p inference-marketplace --lib
     cargo test --locked -p untethered-protocol -p untethered-nitro -p untethered-router
 
-# The LiteSVM integration suites (including upgrade, Borsh parity, and PqGuard). They load the SBFs from `just build`.
+# Cross-runtime payments and LiteSVM suites use the IDL, router and SBFs from `just build`.
 integration-test:
+    node --test scripts/pq-integration.test.mjs
     cargo test --locked -p inference-marketplace --tests
 
 # Print per-instruction compute unit benchmarks via LiteSVM.

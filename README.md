@@ -25,11 +25,11 @@ Every trust-critical component that users, auditors, and third parties need to i
 
 ## Post-Quantum Cryptographic Hardening
 
-Middle implements defense-in-depth post-quantum security aligned with the December 2026 CNSA 2.0 / NIST FIPS 203 & 204 timeline:
+Middle supports a staged migration. See the [operator guide](docs/post-quantum.md) for enforcement settings, channel rotation, compatibility and verification.
 
-1. **Transport Confidentiality (FIPS 203):** All internal and edge TLS 1.3 connections via `untethered-router` and `untethered-nitro` negotiate `X25519MLKEM768` / `MLKEM1024` (`TLS_AES_256_GCM_SHA384`) with bare 256-bit ECC key exchange (`X25519`, `P-256`) removed and strict fail-closed PQ enforcement (`ROUTER_TLS_REQUIRE_PQ=true`).
-2. **Off-Chain Payment Integrity (FIPS 204):** `SpendIntent` and `Voucher` payloads support NIST FIPS 204 `ML-DSA-87` co-signatures cryptographically bound to immutable on-chain `Channel.channel_id = SHA-256("UNTETHERED_PQ_CHANNEL_V1\0" || ml_dsa_87_pk || salt_32)`.
-3. **On-Chain Governance Defense (RFC 8391 SHA-256 WOTS+/XMSS):** `PqGuard` (`programs/inference_marketplace/src/pq_guard.rs`) enforces 256-bit SHA-256 WOTS+ / height-10 Merkle-tree approvals (`1,024` one-time keys, irreversible `Config.pq_guard_enabled` flag, chunked upload with 100% rent refund, ~123k CU on SBF) so privileged governance actions cannot execute even under total Ed25519 key compromise.
+- **TLS 1.3** can require ML-KEM on controlled inference links. Key exchange and certificate authentication are separate choices.
+- **Payments** can require Ed25519 and ML-DSA-87 together off chain. The V2 channel commitment binds the ML-DSA key to a cluster and a salt. Solana settlement still checks Ed25519.
+- **Governance** can require an additional hash-based approval for guarded instructions. The offline signer reserves each one-time key before releasing its proof. Enabling the guard is irreversible.
 
 ## Quick Verification
 

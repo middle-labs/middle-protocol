@@ -186,7 +186,7 @@ export function voucherInstruction(chainGenesis, program, channel, state, cumula
 }
 
 export function checkAdmission(config, record, manifest, now) {
-  if (config.paused || record.banned || record.provider !== manifest.provider ||
+  if (config.paused || config.verifierEpoch === 0n || record.banned || record.provider !== manifest.provider ||
     record.verifierEpoch !== config.verifierEpoch || record.expiresAt <= now ||
     !manifest.hash.equals(Buffer.from(record.manifestHash))) {
     throw new Error('Provider is unavailable or the admitted manifest differs');

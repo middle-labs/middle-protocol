@@ -1,7 +1,5 @@
-import { X509Certificate, createHash } from "node:crypto";
-import { request as httpsRequest } from "node:https";
-import { Readable } from "node:stream";
-import { checkServerIdentity } from "node:tls";
+import { createHash } from "node:crypto";
+import { sendPinned as send } from "./tls.js";
 import { Effect } from "effect";
 import type { AttestationEvidence, AttestedFetchOptions } from "./index.js";
 
@@ -73,53 +71,6 @@ function verify(config: TinfoilEndpoint): Promise<Verification> {
         throw err;
       }
     });
-  }));
-}
-
-function send(request: Request, publicKey: string): Promise<Response> {
-  return Effect.runPromise(Effect.gen(function* () {
-    const body = request.body ? Buffer.from(yield* Effect.promise(() => request.arrayBuffer())) : undefined;
-    const headers = new Headers(request.headers);
-    headers.delete("host");
-    headers.delete("transfer-encoding");
-    headers.delete("content-length");
-    if (body) headers.set("content-length", String(body.byteLength));
-    const response = yield* Effect.callback<import("node:http").IncomingMessage, unknown>((resume) => {
-      const outgoing = httpsRequest(request.url, {
-        method: request.method, headers: Object.fromEntries(headers), signal: request.signal,
-        // Never reuse a connection negotiated for another deployment pin.
-        agent: false,
-        minVersion: "TLSv1.3",
-        maxVersion: "TLSv1.3",
-        ecdhCurve: "SecP384r1MLKEM1024:X25519MLKEM768:MLKEM1024:P-384",
-        ciphers: "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256",
-        rejectUnauthorized: true,
-        checkServerIdentity(host, certificate) {
-          const identityError = checkServerIdentity(host, certificate);
-          if (identityError) return identityError;
-          const key = new X509Certificate(certificate.raw).publicKey.export({ type: "spki", format: "der" });
-          if (createHash("sha256").update(key).digest("hex") !== publicKey) {
-            return new Error("Tinfoil TLS key differs from the verified key");
-          }
-        },
-      }, (response) => resume(Effect.succeed(response)));
-      outgoing.once("error", (cause) => resume(Effect.fail(cause)));
-      outgoing.end(body);
-    });
-    const status = response.statusCode ?? 0;
-    if (status < 200 || status > 599 || (status >= 300 && status < 400)) {
-      response.destroy();
-      return yield* Effect.fail(new Error("Unexpected response from Tinfoil endpoint"));
-    }
-    const responseHeaders = new Headers();
-    for (const [name, value] of Object.entries(response.headers)) {
-      if (value !== undefined) responseHeaders.set(name, Array.isArray(value) ? value.join(", ") : value);
-    }
-    if (request.method === "HEAD" || status === 204 || status === 205) {
-      response.resume();
-      return new Response(null, { status, headers: responseHeaders });
-    }
-    return new Response(Readable.toWeb(response) as ReadableStream<Uint8Array>, { status, headers: responseHeaders });
   }));
 }
 

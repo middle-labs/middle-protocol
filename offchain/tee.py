@@ -5,6 +5,7 @@ import base64
 import hashlib
 import io
 import json
+import os
 import re
 import resource
 import secrets
@@ -22,7 +23,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, utils
 
-FRAME_LIMIT = 16 * 1024
+FRAME_LIMIT = 32 * 1024
 PROMPT_LIMIT = 8 * 1024
 TIMEOUT = 15
 CONTEXT_KEYS = ("network", "program", "provider", "channel")
@@ -116,8 +117,14 @@ def check_request(value):
     prompt, voucher = value["prompt"], value["voucher"]
     if not isinstance(prompt, str) or not 0 < len(prompt.encode()) <= PROMPT_LIMIT:
         raise Rejected("invalid prompt length")
-    if not isinstance(voucher, dict) or voucher.keys() != {"cumulativeUnits", "signature"}:
+    base = {"cumulativeUnits", "signature"}
+    if not isinstance(voucher, dict) or voucher.keys() not in (base, base | {"pqPublicKey", "pqSalt", "pqSignature"}):
         raise Rejected("invalid voucher")
+    if "pqPublicKey" in voucher:
+        if (not isinstance(voucher["pqSalt"], str) or not re.fullmatch(r"[0-9a-f]{64}", voucher["pqSalt"])
+                or len(decode_base64(voucher["pqPublicKey"], 2592)) != 2592
+                or len(decode_base64(voucher["pqSignature"], 4627)) != 4627):
+            raise Rejected("invalid PQ voucher")
     amount = voucher["cumulativeUnits"]
     if not isinstance(amount, str) or re.fullmatch(r"[1-9][0-9]{0,19}", amount) is None:
         raise Rejected("invalid voucher amount")
@@ -216,6 +223,11 @@ def make_tls_context(purpose):
     # Construct directly so client environments cannot enable SSLKEYLOGFILE logging.
     context = ssl.SSLContext(purpose)
     context.minimum_version = ssl.TLSVersion.TLSv1_3
+    policy = os.environ.get("ROUTER_TLS_REQUIRE_PQ", "").strip().lower()
+    if policy not in ("", "0", "false", "no"):
+        if policy not in ("1", "true", "yes") or not hasattr(context, "set_groups"):
+            raise Rejected("strict ML-KEM requires SSLContext.set_groups and a valid TLS policy")
+        context.set_groups("X25519MLKEM768:MLKEM1024")
     return context
 
 

@@ -63,8 +63,12 @@ impl SolanaRpcClient {
         let url = validate_rpc_url(rpc_url)?;
         let program_id = parse_solana_address(program_address)
             .map_err(|e| ChainError::Invalid(e.to_string()))?;
-        let tls_config =
-            crate::tls_pq::build_pq_client_tls_config(false, false).map_err(ChainError::Rpc)?;
+        let tls_config = crate::tls_pq::build_pq_client_tls_config(
+            false,
+            untethered_nitro::pq::required_from_env("ROUTER_RPC_REQUIRE_PQ")
+                .map_err(ChainError::Invalid)?,
+        )
+        .map_err(ChainError::Rpc)?;
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(8))
             .redirect(reqwest::redirect::Policy::none())

@@ -5,7 +5,6 @@ use std::sync::{Arc, Mutex};
 
 use deadpool_postgres::{Manager, ManagerConfig, Pool, RecyclingMethod};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
-use rustls::{ClientConfig, RootCertStore};
 use thiserror::Error;
 use tokio_postgres::NoTls;
 use tokio_postgres_rustls::MakeRustlsConnect;
@@ -270,15 +269,9 @@ pub fn should_use_postgres_tls(connection_url: &str) -> Result<bool, StoreError>
     Ok(true)
 }
 
-fn build_postgres_rustls_connector() -> Result<MakeRustlsConnect, StoreError> {
-    let mut roots = RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let provider = Arc::new(untethered_nitro::pq_compat_crypto_provider());
-    let config = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| StoreError::InvalidConfig(format!("TLS config error: {e}")))?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+fn build_postgres_rustls_connector(strict: bool) -> Result<MakeRustlsConnect, StoreError> {
+    let config = crate::tls_pq::build_pq_client_tls_config(false, strict)
+        .map_err(StoreError::InvalidConfig)?;
     Ok(MakeRustlsConnect::new(config))
 }
 
@@ -296,14 +289,24 @@ pub struct PostgresVoucherStore {
 impl PostgresVoucherStore {
     pub async fn connect(connection_url: &str) -> Result<Self, StoreError> {
         let use_tls = should_use_postgres_tls(connection_url)?;
-        let pg_config: tokio_postgres::Config = connection_url
+        let mut pg_config: tokio_postgres::Config = connection_url
             .parse()
             .map_err(|e| StoreError::InvalidConfig(format!("invalid Postgres config: {e}")))?;
+        let strict = untethered_nitro::pq::required_from_env("DATABASE_TLS_REQUIRE_PQ")
+            .map_err(StoreError::InvalidConfig)?;
+        if strict {
+            if !use_tls {
+                return Err(StoreError::InvalidConfig(
+                    "Strict database TLS requires sslmode=require".into(),
+                ));
+            }
+            pg_config.ssl_mode(tokio_postgres::config::SslMode::Require);
+        }
         let mgr_config = ManagerConfig {
             recycling_method: RecyclingMethod::Fast,
         };
         let pool = if use_tls {
-            let tls = build_postgres_rustls_connector()?;
+            let tls = build_postgres_rustls_connector(strict)?;
             let mgr = Manager::from_config(pg_config, tls, mgr_config);
             Pool::builder(mgr)
                 .max_size(16)

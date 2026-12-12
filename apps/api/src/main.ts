@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
 import { hashManifest } from "@untethered-router/protocol";
-import { TINFOIL_DEPLOYMENT_PATH } from "@untethered-router/transport";
+import { TINFOIL_DEPLOYMENT_PATH, routerTlsOptions } from "@untethered-router/transport";
 import { Effect } from "effect";
 import { env, port, readManifest } from "./config.js";
 import { createHttpService } from "./http.js";
@@ -72,7 +72,7 @@ const program = Effect.gen(function* () {
     } else {
       const cert = yield* Effect.promise(() => readFile(env("ROUTER_TLS_CERT")));
       const key = yield* Effect.promise(() => readFile(env("ROUTER_TLS_KEY")));
-      createHttpService(handler, { cert, key, minVersion: "TLSv1.3" }).listen(
+      createHttpService(handler, { cert, key, ...routerTlsOptions() }).listen(
         port("ROUTER_PORT", 8443), process.env.ROUTER_BIND_ADDRESS ?? "127.0.0.1", () => console.log("Declared ZDE inference service ready"),
       );
     }

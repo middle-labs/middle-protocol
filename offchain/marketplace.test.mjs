@@ -90,6 +90,7 @@ test('paid admission rejects bans, verifier rotations, policy changes and immine
   const { config, record, state, manifest } = await fixture();
   const now = state.expiresAt - 100n;
   checkChannel(config, record, state, manifest, now);
+  assert.throws(() => checkChannel({ ...config, verifierEpoch: 0n }, { ...record, verifierEpoch: 0n }, state, manifest, now));
   assert.throws(() => checkChannel({ ...config, paused: true }, record, state, manifest, now));
   assert.throws(() => checkChannel(config, { ...record, banned: true }, state, manifest, now));
   assert.throws(() => checkChannel({ ...config, verifierEpoch: 2n }, record, state, manifest, now));

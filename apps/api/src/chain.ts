@@ -33,6 +33,14 @@ const { fetchPaidContext, checkChannel, voucherMessage, verifyVoucher, parseLabe
   fetchTrust(program: Program, provider: string): Promise<{ labels: readonly TrustGrant[] }>;
   checkLabels(labels: readonly { name: string }[], required: readonly string[], now: number): { ok: true } | { ok: false; unmet: readonly { label: string; reason: string }[] };
 };
+const { loadPqSigner, requirePqVouchers, verifyPqPayment } = await import(new URL(
+  "../../../offchain/pq-voucher.mjs", import.meta.url,
+).href) as {
+  loadPqSigner(network: string): Promise<{ bind(program: string, channel: string, state: Channel): BuyerWallet["pq"] } | undefined>;
+  requirePqVouchers(): boolean;
+  verifyPqPayment(network: string, program: string, channel: string, state: Channel, voucher: Voucher,
+    required: boolean, intent: SignedIntent, bytes: Uint8Array): boolean;
+};
 const { openVoucherStore } = await import(new URL("../../../offchain/authorizer.mjs", import.meta.url).href) as {
   openVoucherStore(path: string): {
     latest(network: string, program: string, channel: string): Voucher | null;
@@ -178,6 +186,7 @@ function connect(options: ChainOptions) {
 export function createSolanaPayments(options: ChainOptions & { database: string }): Effect.Effect<PaymentAuthorizer, Error> {
   return Effect.gen(function* () {
     const { program, network, manifest } = yield* connect(options);
+    const required = requirePqVouchers();
     const store = openVoucherStore(options.database);
     const check = (intent: SignedIntent) => Effect.gen(function* () {
       if (intent.network !== network || intent.program !== program.address || intent.manifestHash !== manifest.hash.toString("hex") ||
@@ -201,6 +210,7 @@ export function createSolanaPayments(options: ChainOptions & { database: string 
         return Effect.gen(function* () {
           const { state, channel } = yield* check(intent);
           const cumulative = asU64(voucher.cumulativeUnits);
+          verifyPqPayment(network, program.address, channel, state, voucher, required, intent, intentBytes(intent));
           const verdict = judgeIncrement({
             baseline: asU64(intent.baseline), maxCharge: asU64(intent.maxCharge), amount, cumulative,
             paid: journal(channel, state.settled), deposit: state.deposit,
@@ -265,7 +275,11 @@ export function loadBuyer(options: ChainOptions & {
       initialLabels = initialTrust?.labels;
     }
     const readCertifications = createCertificationsReader(readTrust, initialLabels);
+    const pq = yield* Effect.tryPromise({
+      try: async () => (await loadPqSigner(network))?.bind(program.address, channel, state), catch: chainError,
+    });
     const wallet: BuyerWallet = {
+      ...(pq && { pq }),
       signIntent: (message) => signBytes(signer.keyPair.privateKey, message),
       signVoucher(cumulative) {
         if (cumulative <= state.settled || cumulative > state.deposit) throw new Error("Voucher exceeds channel funds");

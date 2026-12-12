@@ -18,7 +18,8 @@ use untethered_protocol::{parse_u64_decimal, SignedIntent, Voucher};
 use url::Url;
 use zeroize::Zeroizing;
 
-const MAX_PAYMENT_BODY: usize = 16 * 1024;
+// Two ML-DSA-87 signatures and the public key alone occupy 15,800 base64 bytes.
+const MAX_PAYMENT_BODY: usize = 32 * 1024;
 const MAX_CONFLICT_RESPONSE_BYTES: usize = 16 * 1024;
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -195,7 +196,10 @@ impl HttpPaymentClient {
         let commit_url = base
             .join("/commit")
             .map_err(|_| "Invalid payment commit URL".to_string())?;
-        let tls_config = crate::tls_pq::build_pq_client_tls_config(false, false)?;
+        let tls_config = crate::tls_pq::build_pq_client_tls_config(
+            false,
+            untethered_nitro::require_pq_from_env(),
+        )?;
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(8))
             .redirect(reqwest::redirect::Policy::none())
@@ -297,6 +301,36 @@ mod tests {
             "voucher": { "cumulativeUnits": "5", "signature": sig }
         })
         .to_string()
+    }
+
+    #[tokio::test]
+    async fn rejects_oversized_and_null_proofs() {
+        let token = "t".repeat(32);
+        let app = payment_router(Arc::new(StaticAuthorizer(Ok(()))), &token).unwrap();
+        for (payload, expected) in [
+            (
+                "x".repeat(MAX_PAYMENT_BODY + 1),
+                StatusCode::PAYLOAD_TOO_LARGE,
+            ),
+            (
+                sample_body().replace("\"intent\":{", "\"intent\":{\"pqSignature\":null,"),
+                StatusCode::PAYMENT_REQUIRED,
+            ),
+        ] {
+            let result = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/commit")
+                        .header("authorization", format!("Bearer {token}"))
+                        .body(Body::from(payload))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(result.status(), expected);
+        }
     }
 
     #[tokio::test]

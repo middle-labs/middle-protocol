@@ -4,7 +4,7 @@ import {
   chargeFor, CUMULATIVE_HEADER, decodeManifest, decodeQuote, hashManifest, ROUTER_PATHS,
   TRUST_RECEIPT_HEADER, TRUST_RECEIPT_TEE_QUOTE_HEADER, type Quote, type RouteManifest,
 } from "@untethered-router/protocol";
-import { createAttestedFetch, createTinfoilFetch, type AttestationEvidence } from "@untethered-router/transport";
+import { createAttestedFetch, createTinfoilFetch, routerFetch, requiredPolicy, type AttestationEvidence } from "@untethered-router/transport";
 
 const MAX_U64 = 0xffff_ffff_ffff_ffffn;
 export const PAID_PATHS = ["/v1/messages", "/v1/chat/completions", "/v1/responses"] as const;
@@ -23,15 +23,25 @@ export interface SpendIntent {
 }
 
 export interface SignedIntent extends SpendIntent {
+  pqPublicKey?: string;
+  pqSalt?: string;
+  pqSignature?: string;
   signature: string;
 }
 
 export interface Voucher {
+  pqSignature?: string;
   cumulativeUnits: string;
   signature: string;
 }
 
 export interface BuyerWallet {
+  readonly pq?: {
+    readonly pqPublicKey: string;
+    readonly pqSalt: string;
+    signIntent(message: Uint8Array): string | Promise<string>;
+    signVoucher(cumulativeUnits: bigint): string | Promise<string>;
+  };
   signIntent(message: Uint8Array): Promise<Uint8Array>;
   signVoucher(cumulativeUnits: bigint): Promise<Uint8Array>;
 }
@@ -171,6 +181,7 @@ function paidCall(
 ): Effect.Effect<PaidCallResult> {
   const { options, manifest, transport } = context;
   const { wallet, maxChargeUnits: cap } = options;
+  const pq = wallet.pq;
   let position = context.position;
   const result = (reply: Response, flags: { retry?: true; halted?: true } = {}): PaidCallResult =>
     ({ position, reply, retry: false, halted: false, ...flags });
@@ -179,7 +190,12 @@ function paidCall(
   }));
   const voucherFor = (cumulative: bigint): Effect.Effect<Voucher> => Effect.gen(function* () {
     const signed = yield* Effect.promise(() => wallet.signVoucher(cumulative));
-    return { cumulativeUnits: cumulative.toString(), signature: toSignature(signed) };
+    const voucher: Voucher = { cumulativeUnits: cumulative.toString(), signature: toSignature(signed) };
+    if (pq) {
+      voucher.pqSignature = yield* Effect.promise(async () => pq.signVoucher(cumulative));
+      if (voucher.pqSignature.length !== 6172) throw new Error("Invalid ML-DSA-87 voucher signature");
+    }
+    return voucher;
   });
   const asserted = (reply: Response) => {
     const value = reply.headers.get(CUMULATIVE_HEADER);
@@ -195,12 +211,21 @@ function paidCall(
       manifestHash: options.manifestHash, nonce: randomUUID(), path,
       baseline: baseline.toString(), maxCharge: cap.toString(), expiresAt: Date.now() + 120_000,
     };
-    const signedIntent = yield* Effect.promise(() => wallet.signIntent(intentBytes(intent)));
-    const signature = toSignature(signedIntent);
+    const bytes = intentBytes(intent);
+    const signature = toSignature(yield* Effect.promise(() => wallet.signIntent(bytes)));
+    const signedIntent: SignedIntent = { ...intent, signature };
+    if (pq) {
+      signedIntent.pqPublicKey = pq.pqPublicKey;
+      signedIntent.pqSalt = pq.pqSalt;
+      signedIntent.pqSignature = yield* Effect.promise(async () => pq.signIntent(bytes));
+      if (pq.pqPublicKey.length !== 3456 || !/^[a-f0-9]{64}$/.test(pq.pqSalt) || signedIntent.pqSignature.length !== 6172) {
+        throw new Error("Invalid ML-DSA-87 spend intent");
+      }
+    }
     position = yield* sign(position, first, cap);
     const startVoucher = yield* voucherFor(first);
     const reply = yield* post(ROUTER_PATHS.start, {
-      intent: { ...intent, signature }, voucher: startVoucher, payload,
+      intent: signedIntent, voucher: startVoucher, payload,
     });
     const recorded = asserted(reply);
     if (recorded === null) return result(reply.ok ? failure(502, "Private inference is unavailable", path) : stripReceiptHeaders(reply));
@@ -288,6 +313,7 @@ function buffered(answer: Response): Effect.Effect<Response> {
 }
 
 export function createRouterSession(options: RouterClientOptions): RouterSession {
+  if (requiredPolicy("ROUTER_REQUIRE_PQ_VOUCHERS") && !options.wallet.pq) throw new Error("Missing PQ wallet");
   const manifest = decodeManifest(options.manifest);
   const { privacy, endpoint } = manifest;
   if (privacy.tier !== options.tier) throw new Error("Provider privacy tier does not match the buyer policy");
@@ -317,7 +343,7 @@ export function createRouterSession(options: RouterClientOptions): RouterSession
           program: options.program, provider: manifest.provider, manifestHash: options.manifestHash,
           python: options.python, helperPath: options.helperPath,
         }, attestationCallback ? { onAttestation: attestationCallback } : undefined)
-      : ((input, init) => globalThis.fetch(input, { ...init, redirect: "error" })) satisfies typeof fetch;
+      : routerFetch;
 
   const paidTransport = makeTransport(onAttestation);
   const nonPaidTransport = makeTransport();
