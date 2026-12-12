@@ -36,7 +36,7 @@ jobs:
           cargo clippy --workspace --exclude inference-marketplace --exclude test-multisig-proxy --all-targets --locked -- -D warnings
       - name: Rust unit & protocol tests
         run: |
-          cargo test --locked -p inference-marketplace --lib
+          cargo test --locked -p inference-marketplace --lib --test precompile
           cargo test --locked -p untethered-protocol -p untethered-nitro -p untethered-router
       - name: Node install, native transport build & test
         run: |
