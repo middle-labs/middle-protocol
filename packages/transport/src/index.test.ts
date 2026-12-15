@@ -162,3 +162,41 @@ if (process.argv.includes("--probe")) {
     await rm(path, { recursive: true, force: true });
   }
 });
+
+test("accepts 5 MiB attested request bodies and rejects bodies above 8 MiB + 64 KiB", async () => {
+  const path = await mkdtemp(join(tmpdir(), "untethered-http-size-"));
+  try {
+    const helperPath = join(path, "helper.mjs");
+    await writeFile(helperPath, String.raw`
+let body = "";
+for await (const chunk of process.stdin) body += chunk;
+const request = JSON.parse(body);
+const decoded = Buffer.from(request.body, "base64");
+console.log(JSON.stringify({
+  status: 200,
+  headers: [["content-type", "application/json"]],
+}));
+process.stdout.write(JSON.stringify({ length: decoded.byteLength }));
+`);
+    const hidden = { ...config, helperPath, python: process.execPath };
+    const fetch = createAttestedFetch(hidden);
+    const fiveMib = 5 * 1024 * 1024;
+    const ok = await fetch(config.endpoint + "/v1/router/start", {
+      method: "POST",
+      body: Buffer.alloc(fiveMib, 0x61),
+    });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(await ok.json(), { length: fiveMib });
+
+    const oversized = 8 * 1024 * 1024 + 64 * 1024 + 1;
+    await assert.rejects(
+      fetch(config.endpoint + "/v1/router/start", {
+        method: "POST",
+        body: Buffer.alloc(oversized, 0x61),
+      }),
+      /Attested request body exceeds maximum size/,
+    );
+  } finally {
+    await rm(path, { recursive: true, force: true });
+  }
+});

@@ -908,4 +908,97 @@ mod tests {
             "enclave must reject classical-only peer"
         );
     }
+
+    #[tokio::test]
+    async fn attested_http_accepts_5mib_body_and_rejects_above_max_body() {
+        let ca = SyntheticNitroCa::generate();
+        let root_der = ca.root_der.clone();
+        let pcrs = PcrExpectations {
+            pcr0: [b'I'; 48],
+            pcr3: [b'P'; 48],
+        };
+        let ctx = DeploymentContext {
+            network: "11111111111111111111111111111111".into(),
+            program: "11111111111111111111111111111111".into(),
+            provider: "11111111111111111111111111111111".into(),
+            manifest_hash: "ab".repeat(32),
+        };
+        let binding = deployment_binding(&ctx).unwrap();
+        let five_mib = 5 * 1024 * 1024;
+        let received_len = Arc::new(AtomicUsize::new(0));
+        let recorded = received_len.clone();
+        let handler: InProcessHttpHandler = Arc::new(move |req: AttestedHttpRequest| {
+            let recorded = recorded.clone();
+            Box::pin(async move {
+                recorded.store(req.body.len(), Ordering::SeqCst);
+                AttestedHttpResponse {
+                    status: 200,
+                    headers: vec![("content-type".into(), "application/json".into())],
+                    body: b"{\"ok\":true}".to_vec(),
+                }
+            })
+        });
+        let attester = Arc::new(MockAttester {
+            ca,
+            pcrs: pcrs.clone(),
+            tamper_key: false,
+        });
+        let backend = Arc::new(EnclaveBackend::InProcess(handler));
+        let cfg = AttestedEndpointConfig {
+            endpoint: "https://provider.example:8443".into(),
+            pcr0: hex::encode(pcrs.pcr0),
+            pcr3: hex::encode(pcrs.pcr3),
+            network: ctx.network,
+            program: ctx.program,
+            provider: ctx.provider,
+            manifest_hash: ctx.manifest_hash,
+        };
+
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let server_task = tokio::spawn(serve_verified_http_stream(
+            server_io, binding, attester, backend,
+        ));
+        let resp = attested_http_over_stream(
+            client_io,
+            &cfg,
+            &AttestedHttpRequest {
+                method: "POST".into(),
+                path: "/v1/router/start".into(),
+                headers: vec![("content-type".into(), "application/json".into())],
+                body: vec![b'a'; five_mib],
+            },
+            &root_der,
+        )
+        .await
+        .unwrap();
+        server_task.await.unwrap().unwrap();
+        assert_eq!(resp.status, 200);
+        assert_eq!(received_len.load(Ordering::SeqCst), five_mib);
+
+        let (client_io, _server_io) = tokio::io::duplex(1024);
+        let err = attested_http_over_stream(
+            client_io,
+            &cfg,
+            &AttestedHttpRequest {
+                method: "POST".into(),
+                path: "/v1/router/start".into(),
+                headers: vec![("content-type".into(), "application/json".into())],
+                body: vec![b'a'; MAX_BODY + 1],
+            },
+            &root_der,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, NitroError::Rejected(msg) if msg.contains("exceeds maximum size")));
+
+        let raw_oversized = format!(
+            "POST /v1/router/start HTTP/1.1\r\nhost: provider.example\r\nconnection: close\r\ncontent-length: {}\r\n\r\n",
+            MAX_BODY + 1
+        );
+        let mut cursor = std::io::Cursor::new(raw_oversized.into_bytes());
+        let server_err = read_canonical_http_request(&mut cursor).await.unwrap_err();
+        assert!(
+            matches!(server_err, NitroError::Rejected(msg) if msg == "invalid HTTP body length")
+        );
+    }
 }

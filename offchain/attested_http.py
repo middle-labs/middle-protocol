@@ -29,7 +29,7 @@ from tee import (Rejected, decode_address, decode_base64, decode_json, decode_pc
                  make_tls_context, official_root, read_frame, send_frame, verify_bound_evidence)
 
 CONTEXT_KEYS = ("network", "program", "provider", "manifestHash")
-MAX_BODY = 4 * 1024 * 1024
+MAX_BODY = 8 * 1024 * 1024 + 64 * 1024
 MAX_RESPONSE = 16 * 1024 * 1024
 MAX_HEADERS = 16 * 1024
 HTTP_TIMEOUT = 120

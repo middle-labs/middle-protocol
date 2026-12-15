@@ -142,7 +142,7 @@ export function createTinfoilFetch(config: TinfoilEndpoint, options?: AttestedFe
     if (new URL(request.url).origin !== endpoint.origin) {
       return yield* Effect.fail(new Error("Request is outside the approved Tinfoil origin"));
     }
-    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(90_000)]);
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(120_000)]);
     const { publicKey, ...evidence } = yield* Effect.promise(() => connect(signal));
     options?.onAttestation?.(evidence);
     return yield* Effect.promise(() => send(new Request(request, { signal }), publicKey));

@@ -51,7 +51,7 @@ type NativeAddon = Readonly<{
   hashManifest(manifestJson: string): string;
 }>;
 
-const BODY_LIMIT = 4 * 1024 * 1024;
+const BODY_LIMIT = 8 * 1024 * 1024 + 64 * 1024;
 const HEADER_LIMIT = 64 * 1024;
 const RESPONSE_LIMIT = 16 * 1024 * 1024;
 const TIME_LIMIT = 135_000;
@@ -177,7 +177,7 @@ function readRequestBody(request: Request): Effect.Effect<Buffer, RangeError> {
       length += value.byteLength;
       if (length > BODY_LIMIT) {
         void active.cancel().catch(() => {});
-        return yield* Effect.fail(new RangeError("Attested request body exceeds 4 MiB"));
+        return yield* Effect.fail(new RangeError("Attested request body exceeds maximum size"));
       }
       chunks.push(value);
     }
