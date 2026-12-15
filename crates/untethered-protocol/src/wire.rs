@@ -6,6 +6,9 @@ use uuid::Uuid;
 
 use crate::manifest::{ProtocolError, TokenUsage};
 
+const MAX_MESSAGES: usize = 4096;
+const MAX_TOOLS: usize = 128;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dialect {
     Anthropic,
@@ -378,6 +381,10 @@ fn anthropic_messages(body: &Map<String, Value>) -> Result<Vec<Message>, Protoco
         });
     }
     let raw_msgs = expect_array(body.get("messages").unwrap_or(&Value::Null), "Messages")?;
+    if raw_msgs.len().saturating_add(messages.len()) > MAX_MESSAGES {
+        return Err(bad("Too many messages in request"));
+    }
+    messages.reserve(raw_msgs.len());
     for value in raw_msgs {
         let item = expect_object(value, "Message")?;
         let role = item.get("role").and_then(Value::as_str);
@@ -395,6 +402,9 @@ fn anthropic_messages(body: &Map<String, Value>) -> Result<Vec<Message>, Protoco
 
 fn chat_messages(body: &Map<String, Value>) -> Result<Vec<Message>, ProtocolError> {
     let raw_msgs = expect_array(body.get("messages").unwrap_or(&Value::Null), "Messages")?;
+    if raw_msgs.len() > MAX_MESSAGES {
+        return Err(bad("Too many messages in request"));
+    }
     let mut messages = Vec::with_capacity(raw_msgs.len());
     for entry in raw_msgs {
         let item = expect_object(entry, "Message")?;
@@ -483,6 +493,10 @@ fn responses_messages(body: &Map<String, Value>) -> Result<Vec<Message>, Protoco
         return Ok(messages);
     }
     let inputs = expect_array(body.get("input").unwrap_or(&Value::Null), "Input")?;
+    if inputs.len().saturating_add(messages.len()) > MAX_MESSAGES {
+        return Err(bad("Too many messages in request"));
+    }
+    messages.reserve(inputs.len());
     for value in inputs {
         let item = expect_object(value, "Input item")?;
         match item.get("type").and_then(Value::as_str) {
@@ -536,6 +550,9 @@ fn parse_tools(dialect: Dialect, value: Option<&Value>) -> Result<Vec<Tool>, Pro
         return Ok(Vec::new());
     };
     let entries = expect_array(val, "Tools")?;
+    if entries.len() > MAX_TOOLS {
+        return Err(bad("Too many tools in request"));
+    }
     let mut tools = Vec::with_capacity(entries.len());
     for entry in entries {
         let tool = expect_object(entry, "Tool")?;
@@ -692,11 +709,11 @@ fn parse_internal(
     if messages.is_empty() || !messages.iter().any(|m| m.role != "system") {
         return Err(bad("At least one message is required"));
     }
-    if messages.len() > 4096 {
+    if messages.len() > MAX_MESSAGES {
         return Err(bad("Too many messages in request"));
     }
     let tools = parse_tools(dialect, body.get("tools"))?;
-    if tools.len() > 128 {
+    if tools.len() > MAX_TOOLS {
         return Err(bad("Too many tools in request"));
     }
     let tool_choice = parse_tool_choice(dialect, body.get("tool_choice"))?;
@@ -1510,20 +1527,65 @@ mod tests {
     }
 
     #[test]
-    fn chat_accepts_600_messages_and_rejects_above_4096() {
-        let make_messages = |count: usize| -> Value {
+    fn message_limit_accepts_4096_and_rejects_4097_across_dialects() {
+        let make_chat = |count: usize| -> Value {
             let msgs: Vec<Value> = (0..count)
                 .map(|i| json!({ "role": "user", "content": format!("msg {i}") }))
                 .collect();
             json!({ "model": "test-model", "messages": msgs })
         };
 
-        let parsed = parse_request(Dialect::Chat, &make_messages(600)).unwrap();
-        assert_eq!(parsed.messages.len(), 600);
+        let parsed = parse_request(Dialect::Chat, &make_chat(4096)).unwrap();
+        assert_eq!(parsed.messages.len(), 4096);
 
-        let err = parse_request(Dialect::Chat, &make_messages(4097)).unwrap_err();
+        let err = parse_request(Dialect::Chat, &make_chat(4097)).unwrap_err();
         assert_eq!(
             err,
+            ProtocolError::Invalid("Too many messages in request".into())
+        );
+
+        let make_anthropic = |count: usize| -> Value {
+            let msgs: Vec<Value> = (0..count)
+                .map(|i| json!({ "role": "user", "content": format!("msg {i}") }))
+                .collect();
+            json!({
+                "model": "test-model",
+                "system": "sys",
+                "max_tokens": 16,
+                "messages": msgs
+            })
+        };
+        assert_eq!(
+            parse_request(Dialect::Anthropic, &make_anthropic(4095))
+                .unwrap()
+                .messages
+                .len(),
+            4096
+        );
+        assert_eq!(
+            parse_request(Dialect::Anthropic, &make_anthropic(4096)).unwrap_err(),
+            ProtocolError::Invalid("Too many messages in request".into())
+        );
+
+        let make_responses = |count: usize| -> Value {
+            let inputs: Vec<Value> = (0..count)
+                .map(|i| json!({ "role": "user", "content": format!("msg {i}") }))
+                .collect();
+            json!({
+                "model": "test-model",
+                "instructions": "sys",
+                "input": inputs
+            })
+        };
+        assert_eq!(
+            parse_request(Dialect::Responses, &make_responses(4095))
+                .unwrap()
+                .messages
+                .len(),
+            4096
+        );
+        assert_eq!(
+            parse_request(Dialect::Responses, &make_responses(4096)).unwrap_err(),
             ProtocolError::Invalid("Too many messages in request".into())
         );
     }

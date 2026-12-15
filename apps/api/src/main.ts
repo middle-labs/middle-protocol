@@ -41,7 +41,10 @@ const program = Effect.gen(function* () {
       manifest, rpcUrl: env("ANCHOR_PROVIDER_URL"), idl: env("MARKETPLACE_IDL"),
       database: env("ROUTER_VOUCHER_DB"),
     });
-    createHttpService(createPaymentHandler(payments, token)).listen(
+    createHttpService(createPaymentHandler(payments, token), undefined, {
+      maxBodyBytes: 32 * 1024,
+      requestTimeoutMs: 15_000,
+    }).listen(
       port("ROUTER_PAYMENT_PORT", 5001), "127.0.0.1", () => console.log("Payment service ready"),
     );
   } else if (process.argv.length === 2) {

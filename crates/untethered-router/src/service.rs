@@ -5,7 +5,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::response::Response;
 use axum::Router;
@@ -13,7 +13,7 @@ use bytes::Bytes;
 use hyper::body::{Body as HyperBody, Frame};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Semaphore};
 use tokio::task::JoinHandle;
 use untethered_nitro::client::{AttestedHttpRequest, AttestedHttpResponse};
 use untethered_nitro::enclave::InProcessHttpHandler;
@@ -67,6 +67,8 @@ const PAUSE_LIMIT: usize = 65_536;
 const DEFAULT_MAX_CONCURRENT_REQUESTS: usize = 16;
 const MAX_ROUTER_ENVELOPE_BYTES: usize = 64 * 1024;
 const MAX_HTTP_BODY: usize = 8 * 1024 * 1024 + MAX_ROUTER_ENVELOPE_BYTES;
+const MAX_RELEASE_BODY: usize = 32 * 1024;
+const MAX_UNKNOWN_POST_BODY: usize = 4 * 1024;
 
 pub const TINFOIL_DEPLOYMENT_PATH: &str = "/v1/router/deployment";
 
@@ -149,6 +151,7 @@ pub struct ProviderService {
     manifest_hash: String,
     upfront: u64,
     max_concurrent: usize,
+    body_read_permits: Arc<Semaphore>,
     model: Arc<dyn LocalModel>,
     payments: Arc<dyn PaymentAuthorizer>,
     state: Arc<Mutex<ServiceState>>,
@@ -202,6 +205,20 @@ fn dialect_for_count(path: &str) -> Option<Dialect> {
         "/v1/messages/count_tokens" => Some(Dialect::Anthropic),
         "/v1/responses/input_tokens" => Some(Dialect::Responses),
         _ => None,
+    }
+}
+
+fn body_limit_for_route(method: &str, path: &str) -> usize {
+    if method != "POST" {
+        return 0;
+    }
+    if path == ROUTER_START_PATH || path == ROUTER_STREAM_PATH || dialect_for_count(path).is_some()
+    {
+        MAX_HTTP_BODY
+    } else if path == ROUTER_RELEASE_PATH {
+        MAX_RELEASE_BODY
+    } else {
+        MAX_UNKNOWN_POST_BODY
     }
 }
 
@@ -297,6 +314,7 @@ impl ProviderService {
             manifest_hash,
             upfront,
             max_concurrent,
+            body_read_permits: Arc::new(Semaphore::new(max_concurrent)),
             model,
             payments,
             state: Arc::new(Mutex::new(ServiceState::new())),
@@ -377,6 +395,7 @@ impl ProviderService {
 
         let mut input = parse_request(dialect, &parsed.payload)
             .map_err(|e| RequestError::new(400, e.to_string(), dialect))?;
+        drop(parsed);
         if input.model != self.manifest.model {
             return Err(RequestError::new(404, "Model is unavailable", dialect));
         }
@@ -476,7 +495,15 @@ impl ProviderService {
         }
 
         let recorded = expected_first;
-        let remaining_ms = intent.expires_at.saturating_sub(now_ms).min(90_000);
+        let remaining_ms = intent.expires_at.saturating_sub(unix_now_ms()).min(90_000);
+        if remaining_ms == 0 {
+            return Err(RequestError::with_recorded(
+                408,
+                "Spend intent expired",
+                dialect,
+                recorded,
+            ));
+        }
         let result = self
             .model
             .infer(&input, Duration::from_millis(remaining_ms))
@@ -606,6 +633,7 @@ impl ProviderService {
 
         let mut input = parse_request(dialect, &parsed.payload)
             .map_err(|e| RequestError::new(400, e.to_string(), dialect))?;
+        drop(parsed);
         if input.model != self.manifest.model {
             return Err(RequestError::new(404, "Model is unavailable", dialect));
         }
@@ -712,7 +740,15 @@ impl ProviderService {
         }
 
         let recorded = expected_first;
-        let remaining_ms = intent.expires_at.saturating_sub(now_ms).min(120_000);
+        let remaining_ms = intent.expires_at.saturating_sub(unix_now_ms()).min(120_000);
+        if remaining_ms == 0 {
+            return Err(RequestError::with_recorded(
+                408,
+                "Spend intent expired",
+                dialect,
+                recorded,
+            ));
+        }
         let mut model_rx = self
             .model
             .infer_stream(&input, Duration::from_millis(remaining_ms))
@@ -1009,34 +1045,29 @@ impl ProviderService {
         body: &[u8],
     ) -> RenderedResponse {
         let path_only = path.split('?').next().unwrap_or(path);
-        if method == "GET" && path_only == TINFOIL_DEPLOYMENT_PATH {
-            if let Some(scope) = &self.tinfoil_scope {
-                let payload = json!({
-                    "network": scope.network,
-                    "program": scope.program,
-                    "manifestHash": scope.manifest_hash,
-                });
-                return RenderedResponse {
-                    status: 200,
-                    headers: vec![
-                        ("content-type".into(), "application/json".into()),
-                        ("cache-control".into(), "no-store".into()),
-                        ("x-should-retry".into(), "false".into()),
-                    ],
-                    body: untethered_protocol::RenderedBody::Json(
-                        serde_json::to_vec(&payload).unwrap_or_default(),
-                    ),
-                };
-            }
-        }
-
         let outcome: Result<RenderedResponse, RequestError> = async {
-            if body.len() > MAX_HTTP_BODY {
+            if body.len() > body_limit_for_route(method, path_only) {
                 return Err(RequestError::new(
                     413,
                     "Request body exceeds maximum size",
                     Dialect::Responses,
                 ));
+            }
+            if method == "GET" && path_only == TINFOIL_DEPLOYMENT_PATH {
+                if let Some(scope) = &self.tinfoil_scope {
+                    let payload = json!({
+                        "network": scope.network,
+                        "program": scope.program,
+                        "manifestHash": scope.manifest_hash,
+                    });
+                    return Ok(RenderedResponse {
+                        status: 200,
+                        headers: vec![("content-type".into(), "application/json".into())],
+                        body: untethered_protocol::RenderedBody::Json(
+                            serde_json::to_vec(&payload).unwrap_or_default(),
+                        ),
+                    });
+                }
             }
             if method == "GET" && path_only == "/v1/models" {
                 let has_anthropic = headers
@@ -1136,63 +1167,33 @@ impl ProviderService {
     }
 
     pub fn into_axum_router(self: Arc<Self>) -> Router {
-        Router::new()
-            .fallback(axum_dispatch)
-            .layer(DefaultBodyLimit::max(MAX_HTTP_BODY))
-            .with_state(self)
+        Router::new().fallback(axum_dispatch).with_state(self)
     }
 }
 
-async fn axum_dispatch(
-    State(service): State<Arc<ProviderService>>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-    body: axum::body::Bytes,
-) -> Response {
-    if body.len() > MAX_HTTP_BODY {
-        return Response::builder()
-            .status(StatusCode::PAYLOAD_TOO_LARGE)
-            .header("cache-control", "no-store")
-            .header("connection", "close")
-            .body(Body::empty())
-            .unwrap();
-    }
-    if method == Method::POST && uri.path() == ROUTER_STREAM_PATH {
-        return match service.handle_stream(&body).await {
-            Ok(resp) => resp,
-            Err(err) => {
-                let mut failed = format_error(err.dialect, err.status, &err.message);
-                if let Some(rec) = err.recorded {
-                    failed.set_header(CUMULATIVE_HEADER, rec.to_string());
-                }
-                failed.set_header("cache-control", "no-store".into());
-                failed.set_header("x-should-retry", "false".into());
-                let mut builder = Response::builder().status(failed.status);
-                for (k, v) in &failed.headers {
-                    if let (Ok(name), Ok(val)) = (
-                        HeaderName::from_bytes(k.as_bytes()),
-                        HeaderValue::from_str(v),
-                    ) {
-                        builder = builder.header(name, val);
-                    }
-                }
-                builder.body(Body::from(failed.bytes().to_vec())).unwrap()
-            }
-        };
-    }
+enum ReadBodyError {
+    TooLarge,
+    Io,
+}
 
-    let hdr_pairs: Vec<(String, String)> = headers
-        .iter()
-        .filter_map(|(k, v)| {
-            v.to_str()
-                .ok()
-                .map(|s| (k.as_str().to_string(), s.to_string()))
-        })
-        .collect();
-    let rendered = service
-        .handle_raw(method.as_str(), uri.path(), &hdr_pairs, &body)
-        .await;
+async fn read_body_bounded(mut body: Body, limit: usize) -> Result<Bytes, ReadBodyError> {
+    if body.size_hint().lower() > limit as u64 {
+        return Err(ReadBodyError::TooLarge);
+    }
+    let mut out = Vec::new();
+    while let Some(frame) = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
+        let frame = frame.map_err(|_| ReadBodyError::Io)?;
+        if let Ok(data) = frame.into_data() {
+            if out.len().saturating_add(data.len()) > limit {
+                return Err(ReadBodyError::TooLarge);
+            }
+            out.extend_from_slice(&data);
+        }
+    }
+    Ok(Bytes::from(out))
+}
+
+fn rendered_to_axum(rendered: RenderedResponse) -> Response {
     let mut builder = Response::builder().status(rendered.status);
     for (k, v) in &rendered.headers {
         if let (Ok(name), Ok(val)) = (
@@ -1205,9 +1206,97 @@ async fn axum_dispatch(
     builder.body(Body::from(rendered.bytes().to_vec())).unwrap()
 }
 
+fn error_to_axum(err: RequestError) -> Response {
+    let mut failed = format_error(err.dialect, err.status, &err.message);
+    if let Some(rec) = err.recorded {
+        failed.set_header(CUMULATIVE_HEADER, rec.to_string());
+    }
+    failed.set_header("cache-control", "no-store".into());
+    failed.set_header("x-should-retry", "false".into());
+    rendered_to_axum(failed)
+}
+
+fn payload_too_large_response() -> Response {
+    Response::builder()
+        .status(StatusCode::PAYLOAD_TOO_LARGE)
+        .header("cache-control", "no-store")
+        .header("connection", "close")
+        .body(Body::empty())
+        .unwrap()
+}
+
+async fn axum_dispatch(
+    State(service): State<Arc<ProviderService>>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let path = uri.path();
+    let limit = body_limit_for_route(method.as_str(), path);
+    if body.size_hint().lower() > limit as u64 {
+        return payload_too_large_response();
+    }
+
+    let _body_permit = if limit == MAX_HTTP_BODY {
+        let busy = {
+            let st = service.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.active.len() + st.counting >= service.max_concurrent
+        };
+        let permit = if busy {
+            None
+        } else {
+            service.body_read_permits.clone().try_acquire_owned().ok()
+        };
+        match permit {
+            Some(permit) => Some(permit),
+            None => {
+                let dialect = dialect_for_count(path).unwrap_or(Dialect::Responses);
+                return error_to_axum(RequestError::new(429, "Provider is busy", dialect));
+            }
+        }
+    } else {
+        None
+    };
+
+    let body = match read_body_bounded(body, limit).await {
+        Ok(bytes) => bytes,
+        Err(ReadBodyError::TooLarge) => return payload_too_large_response(),
+        Err(ReadBodyError::Io) => {
+            return Response::builder()
+                .status(StatusCode::BAD_REQUEST)
+                .header("cache-control", "no-store")
+                .header("connection", "close")
+                .body(Body::empty())
+                .unwrap();
+        }
+    };
+
+    if method == Method::POST && path == ROUTER_STREAM_PATH {
+        return match service.handle_stream(&body).await {
+            Ok(resp) => resp,
+            Err(err) => error_to_axum(err),
+        };
+    }
+
+    let hdr_pairs: Vec<(String, String)> = headers
+        .iter()
+        .filter_map(|(k, v)| {
+            v.to_str()
+                .ok()
+                .map(|s| (k.as_str().to_string(), s.to_string()))
+        })
+        .collect();
+    let rendered = service
+        .handle_raw(method.as_str(), path, &hdr_pairs, &body)
+        .await;
+    rendered_to_axum(rendered)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine;
     use std::pin::Pin;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use untethered_protocol::wire::AssistantBlock;
@@ -1665,6 +1754,9 @@ mod tests {
         );
 
         let sig = "A".repeat(86) + "==";
+        let pq_public_key = base64::engine::general_purpose::STANDARD.encode([0x42u8; 2592]);
+        let pq_salt = "cd".repeat(32);
+        let pq_signature = base64::engine::general_purpose::STANDARD.encode([0x55u8; 4627]);
         let start_body = serde_json::to_vec(&json!({
             "intent": {
                 "network": "11111111111111111111111111111111",
@@ -1677,13 +1769,20 @@ mod tests {
                 "maxCharge": "100",
                 "expiresAt": unix_now_ms() + 110_000,
                 "signature": sig,
+                "pqPublicKey": pq_public_key,
+                "pqSalt": pq_salt,
+                "pqSignature": pq_signature,
             },
-            "voucher": { "cumulativeUnits": "5", "signature": sig },
+            "voucher": {
+                "cumulativeUnits": "5",
+                "signature": sig,
+                "pqSignature": pq_signature,
+            },
             "payload": client_payload,
         }))
         .unwrap();
-        assert!(start_body.len() > 8 * 1024 * 1024);
-        assert!(start_body.len() <= 8 * 1024 * 1024 + 64 * 1024);
+        assert!(start_body.len() > 8 * 1024 * 1024 + 15_000);
+        assert!(start_body.len() <= MAX_HTTP_BODY);
 
         let accepted = app
             .clone()
@@ -1805,5 +1904,231 @@ mod tests {
             *model.observed_limit.lock().unwrap(),
             Some(Duration::from_secs(90))
         );
+    }
+
+    #[tokio::test]
+    async fn per_route_body_limits_and_body_read_semaphore_do_not_block_release() {
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        let manifest = fixture_manifest();
+        let mhash = hex::encode(hash_manifest(&manifest).unwrap());
+        let payments = FakePayments::new();
+        let model = Arc::new(FakeModel {
+            usage: TokenUsage {
+                input: 3,
+                output: 2,
+                cache_read: 2,
+                cache_write: 0,
+            },
+            calls: AtomicUsize::new(0),
+        });
+        let svc = ProviderService::new(manifest, model, payments.clone(), None).unwrap();
+        let app = svc.clone().into_axum_router();
+
+        // /v1/router/release rejects > 32 KiB with 413 on both Axum and handle_raw.
+        let oversized_release = vec![b' '; MAX_RELEASE_BODY + 1];
+        let rel_413 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(ROUTER_RELEASE_PATH)
+                    .body(Body::from(oversized_release.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rel_413.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let raw_rel_413 = svc
+            .handle_raw("POST", ROUTER_RELEASE_PATH, &[], &oversized_release)
+            .await;
+        assert_eq!(raw_rel_413.status, 413);
+
+        // GET /v1/models rejects any non-empty body with 413, accepts empty body with 200.
+        let get_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/v1/models")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get_ok.status(), StatusCode::OK);
+        let get_413 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/v1/models")
+                    .body(Body::from(vec![b'x']))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get_413.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        // Unknown POSTs cap body at 4 KiB.
+        let unknown_413 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/unknown")
+                    .body(Body::from(vec![b'x'; MAX_UNKNOWN_POST_BODY + 1]))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unknown_413.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        // Stage a quoted request so /v1/router/release has real work to settle.
+        let sig = "A".repeat(86) + "==";
+        let nonce = "00000000-0000-4000-8000-000000000803";
+        let start_body = serde_json::to_vec(&json!({
+            "intent": {
+                "network": "11111111111111111111111111111111",
+                "program": "11111111111111111111111111111111",
+                "channel": "11111111111111111111111111111111",
+                "manifestHash": mhash,
+                "nonce": nonce,
+                "path": "/v1/messages",
+                "baseline": "0",
+                "maxCharge": "10",
+                "expiresAt": unix_now_ms() + 60_000,
+                "signature": sig,
+            },
+            "voucher": { "cumulativeUnits": "5", "signature": sig },
+            "payload": {
+                "model": "local-chat",
+                "messages": [{ "role": "user", "content": "hello" }],
+                "max_tokens": 9
+            }
+        }))
+        .unwrap();
+        let quoted = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(ROUTER_START_PATH)
+                    .body(Body::from(start_body.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(quoted.status(), StatusCode::ACCEPTED);
+
+        // Exhaust all body-read concurrency permits: new /v1/router/start gets 429,
+        // while /v1/router/release remains exempt and settles cleanly.
+        let held_permits = svc
+            .body_read_permits
+            .clone()
+            .try_acquire_many_owned(svc.max_concurrent as u32)
+            .unwrap();
+        let busy_start = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(ROUTER_START_PATH)
+                    .body(Body::from(start_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(busy_start.status(), StatusCode::TOO_MANY_REQUESTS);
+
+        let rel_body = serde_json::to_vec(&json!({
+            "nonce": nonce,
+            "voucher": { "cumulativeUnits": "8", "signature": sig }
+        }))
+        .unwrap();
+        let rel_ok = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(ROUTER_RELEASE_PATH)
+                    .body(Body::from(rel_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rel_ok.status(), StatusCode::OK);
+        drop(held_permits);
+    }
+
+    #[tokio::test]
+    async fn start_rereads_clock_after_payment_commit() {
+        struct DelayedPayments(Duration);
+        impl PaymentAuthorizer for DelayedPayments {
+            fn commit<'a>(
+                &'a self,
+                _intent: &'a SignedIntent,
+                _amount: u64,
+                _voucher: &'a Voucher,
+            ) -> Pin<Box<dyn std::future::Future<Output = Result<(), PaymentError>> + Send + 'a>>
+            {
+                let delay = self.0;
+                Box::pin(async move {
+                    tokio::time::sleep(delay).await;
+                    Ok(())
+                })
+            }
+        }
+
+        let manifest = fixture_manifest();
+        let mhash = hex::encode(hash_manifest(&manifest).unwrap());
+        let model = Arc::new(FakeModel {
+            usage: TokenUsage {
+                input: 1,
+                output: 1,
+                cache_read: 0,
+                cache_write: 0,
+            },
+            calls: AtomicUsize::new(0),
+        });
+        let svc = ProviderService::new(
+            manifest,
+            model.clone(),
+            Arc::new(DelayedPayments(Duration::from_millis(45))),
+            None,
+        )
+        .unwrap();
+        let sig = "A".repeat(86) + "==";
+        let start_body = serde_json::to_vec(&json!({
+            "intent": {
+                "network": "11111111111111111111111111111111",
+                "program": "11111111111111111111111111111111",
+                "channel": "11111111111111111111111111111111",
+                "manifestHash": mhash,
+                "nonce": "00000000-0000-4000-8000-000000000804",
+                "path": "/v1/chat/completions",
+                "baseline": "0",
+                "maxCharge": "10",
+                "expiresAt": unix_now_ms() + 20,
+                "signature": sig,
+            },
+            "voucher": { "cumulativeUnits": "5", "signature": sig },
+            "payload": {
+                "model": "local-chat",
+                "messages": [{ "role": "user", "content": "hello" }],
+                "max_tokens": 9
+            }
+        }))
+        .unwrap();
+
+        let expired = svc
+            .handle_raw("POST", ROUTER_START_PATH, &[], &start_body)
+            .await;
+        assert_eq!(expired.status, 408);
+        assert!(expired
+            .headers
+            .iter()
+            .any(|(k, v)| k == CUMULATIVE_HEADER && v == "5"));
+        assert_eq!(model.calls.load(Ordering::SeqCst), 0);
     }
 }

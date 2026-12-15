@@ -88,7 +88,10 @@ const program = Effect.gen(function* () {
       yield* Effect.promise(() => receiptLog.appendLine(built.jsonLine));
     }
     return withBridgeReceiptHeaders(response, built.headerValue, built.teeQuoteHeaderValue);
-  })).listen(port("ROUTER_BRIDGE_PORT", 8787), "127.0.0.1", () => console.log("Buyer REST bridge ready"));
+  }), undefined, {
+    maxBodyBytes: 8 * 1024 * 1024,
+    requestTimeoutMs: 45_000,
+  }).listen(port("ROUTER_BRIDGE_PORT", 8787), "127.0.0.1", () => console.log("Buyer REST bridge ready"));
 });
 
 await Effect.runPromise(program.pipe(Effect.catchCause(() => Effect.sync(() => {
