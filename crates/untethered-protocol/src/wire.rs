@@ -1508,4 +1508,23 @@ mod tests {
             assert!(parse_request(Dialect::Responses, &feature).is_err());
         }
     }
+
+    #[test]
+    fn chat_accepts_600_messages_and_rejects_above_4096() {
+        let make_messages = |count: usize| -> Value {
+            let msgs: Vec<Value> = (0..count)
+                .map(|i| json!({ "role": "user", "content": format!("msg {i}") }))
+                .collect();
+            json!({ "model": "test-model", "messages": msgs })
+        };
+
+        let parsed = parse_request(Dialect::Chat, &make_messages(600)).unwrap();
+        assert_eq!(parsed.messages.len(), 600);
+
+        let err = parse_request(Dialect::Chat, &make_messages(4097)).unwrap_err();
+        assert_eq!(
+            err,
+            ProtocolError::Invalid("Too many messages in request".into())
+        );
+    }
 }

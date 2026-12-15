@@ -1612,4 +1612,197 @@ mod tests {
 
         server_task.abort();
     }
+
+    #[tokio::test]
+    async fn start_accepts_8mib_client_payload_with_envelope_and_rejects_oversized_body() {
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        let manifest = decode_manifest(&json!({
+            "version": 3,
+            "endpoint": "https://provider.example",
+            "provider": "11111111111111111111111111111111",
+            "model": "local-chat",
+            "prices": {
+                "input": "2",
+                "output": "6",
+                "cacheRead": "1",
+                "cacheWrite": "3"
+            },
+            "minimumCharge": "5",
+            "privacy": { "tier": "zde", "policyHash": "12".repeat(32) }
+        }))
+        .unwrap();
+        let mhash = hex::encode(hash_manifest(&manifest).unwrap());
+        let payments = FakePayments::new();
+        let model = Arc::new(FakeModel {
+            usage: TokenUsage {
+                input: 1_000_000,
+                output: 10,
+                cache_read: 0,
+                cache_write: 0,
+            },
+            calls: AtomicUsize::new(0),
+        });
+        let svc = ProviderService::new(manifest, model.clone(), payments, None).unwrap();
+        let app = svc.clone().into_axum_router();
+
+        let template = json!({
+            "model": "local-chat",
+            "messages": [{ "role": "user", "content": "" }],
+            "max_tokens": 16
+        });
+        let base_len = serde_json::to_vec(&template).unwrap().len();
+        let client_payload = json!({
+            "model": "local-chat",
+            "messages": [{ "role": "user", "content": "x".repeat(8 * 1024 * 1024 - base_len) }],
+            "max_tokens": 16
+        });
+        assert_eq!(
+            serde_json::to_vec(&client_payload).unwrap().len(),
+            8 * 1024 * 1024
+        );
+
+        let sig = "A".repeat(86) + "==";
+        let start_body = serde_json::to_vec(&json!({
+            "intent": {
+                "network": "11111111111111111111111111111111",
+                "program": "11111111111111111111111111111111",
+                "channel": "11111111111111111111111111111111",
+                "manifestHash": mhash,
+                "nonce": "00000000-0000-4000-8000-000000000801",
+                "path": "/v1/chat/completions",
+                "baseline": "0",
+                "maxCharge": "100",
+                "expiresAt": unix_now_ms() + 110_000,
+                "signature": sig,
+            },
+            "voucher": { "cumulativeUnits": "5", "signature": sig },
+            "payload": client_payload,
+        }))
+        .unwrap();
+        assert!(start_body.len() > 8 * 1024 * 1024);
+        assert!(start_body.len() <= 8 * 1024 * 1024 + 64 * 1024);
+
+        let accepted = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(ROUTER_START_PATH)
+                    .header("content-type", "application/json")
+                    .body(Body::from(start_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(accepted.status(), StatusCode::OK);
+        assert_eq!(model.calls.load(Ordering::SeqCst), 1);
+
+        let oversized = vec![b' '; 8 * 1024 * 1024 + 64 * 1024 + 1];
+        let rejected = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(ROUTER_START_PATH)
+                    .header("content-type", "application/json")
+                    .body(Body::from(oversized.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let raw_rejected = svc
+            .handle_raw("POST", ROUTER_START_PATH, &[], &oversized)
+            .await;
+        assert_eq!(raw_rejected.status, 413);
+    }
+
+    #[tokio::test]
+    async fn start_grants_90s_inference_timeout_for_120s_intent() {
+        struct RecordingLimitModel {
+            observed_limit: Mutex<Option<Duration>>,
+        }
+
+        impl LocalModel for RecordingLimitModel {
+            fn infer<'a>(
+                &'a self,
+                _request: &'a untethered_protocol::InferenceRequest,
+                limit: Duration,
+            ) -> Pin<
+                Box<
+                    dyn std::future::Future<
+                            Output = Result<untethered_protocol::InferenceResult, String>,
+                        > + Send
+                        + 'a,
+                >,
+            > {
+                Box::pin(async move {
+                    *self.observed_limit.lock().unwrap() = Some(limit);
+                    Ok(untethered_protocol::InferenceResult {
+                        content: vec![AssistantBlock::Text(TextBlock {
+                            block_type: "text".into(),
+                            text: "Answered".into(),
+                        })],
+                        usage: TokenUsage {
+                            input: 1,
+                            output: 1,
+                            cache_read: 0,
+                            cache_write: 0,
+                        },
+                        stop_reason: StopReason::EndTurn,
+                        stop_sequence: None,
+                    })
+                })
+            }
+
+            fn count<'a>(
+                &'a self,
+                _request: &'a untethered_protocol::InferenceRequest,
+                _limit: Duration,
+            ) -> Pin<Box<dyn std::future::Future<Output = Result<u64, String>> + Send + 'a>>
+            {
+                Box::pin(async move { Ok(1) })
+            }
+        }
+
+        let manifest = fixture_manifest();
+        let mhash = hex::encode(hash_manifest(&manifest).unwrap());
+        let payments = FakePayments::new();
+        let model = Arc::new(RecordingLimitModel {
+            observed_limit: Mutex::new(None),
+        });
+        let svc = ProviderService::new(manifest, model.clone(), payments, None).unwrap();
+        let sig = "A".repeat(86) + "==";
+        let start_body = serde_json::to_vec(&json!({
+            "intent": {
+                "network": "11111111111111111111111111111111",
+                "program": "11111111111111111111111111111111",
+                "channel": "11111111111111111111111111111111",
+                "manifestHash": mhash,
+                "nonce": "00000000-0000-4000-8000-000000000802",
+                "path": "/v1/chat/completions",
+                "baseline": "0",
+                "maxCharge": "10",
+                "expiresAt": unix_now_ms() + 110_000,
+                "signature": sig,
+            },
+            "voucher": { "cumulativeUnits": "5", "signature": sig },
+            "payload": {
+                "model": "local-chat",
+                "messages": [{ "role": "user", "content": "hello" }],
+                "max_tokens": 9
+            }
+        }))
+        .unwrap();
+
+        let resp = svc
+            .handle_raw("POST", ROUTER_START_PATH, &[], &start_body)
+            .await;
+        assert_eq!(resp.status, 200);
+        assert_eq!(
+            *model.observed_limit.lock().unwrap(),
+            Some(Duration::from_secs(90))
+        );
+    }
 }

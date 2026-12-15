@@ -3795,4 +3795,107 @@ mod tests {
         prov_task.abort();
         br_task.abort();
     }
+
+    #[tokio::test]
+    async fn bridge_handles_5mib_chat_request_and_rejects_above_8mib() {
+        use tower::ServiceExt;
+
+        let addr = "11111111111111111111111111111111";
+        let manifest = decode_manifest(&json!({
+            "version": 3,
+            "endpoint": "https://provider.example",
+            "provider": addr,
+            "model": "local-chat",
+            "prices": {
+                "input": "2",
+                "output": "6",
+                "cacheRead": "1",
+                "cacheWrite": "3"
+            },
+            "minimumCharge": "5",
+            "privacy": { "tier": "zde", "policyHash": "12".repeat(32) }
+        }))
+        .unwrap();
+        let mhash = hex::encode(hash_manifest(&manifest).unwrap());
+        let payments = Arc::new(MemPayments(Mutex::new(0)));
+        let model = Arc::new(EchoModel(TokenUsage {
+            input: 1_000_000,
+            output: 1_000_000,
+            cache_read: 0,
+            cache_write: 0,
+        }));
+        let service =
+            ProviderService::new(manifest.clone(), model, payments.clone(), None).unwrap();
+        let wallet = Arc::new(TestWallet(StdMutex::new(Vec::new())));
+        let session = RouterSession::new(RouterSessionConfig {
+            manifest,
+            required_tier: "zde".into(),
+            network: addr.into(),
+            receipt_network: "devnet".into(),
+            program: addr.into(),
+            channel: addr.into(),
+            manifest_hash: mhash,
+            provider_evidence_hash: "aa".repeat(32),
+            starting_cumulative_units: 0,
+            max_charge_units: 100,
+            payment_mode: TrustPaymentMode::DirectChannel,
+            zdr_canary_image_digest: None,
+            receipt_log: None,
+            wallet: wallet.clone(),
+            transport: Arc::new(InProcessProviderTransport(service)),
+            trust: None,
+        })
+        .unwrap();
+        let token = "b".repeat(32);
+        let app = bridge_router(session, &token).unwrap();
+
+        let large_chat_body = serde_json::to_vec(&json!({
+            "model": "local-chat",
+            "messages": [{ "role": "user", "content": "a".repeat(5 * 1024 * 1024) }],
+            "max_tokens": 1_000_000
+        }))
+        .unwrap();
+        assert!(large_chat_body.len() > 5 * 1024 * 1024);
+
+        let ok_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/chat/completions")
+                    .header("host", "127.0.0.1:8787")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(large_chat_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+        let ok_bytes = axum::body::to_bytes(ok_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let ok_json: Value = serde_json::from_slice(&ok_bytes).unwrap();
+        assert_eq!(ok_json["choices"][0]["message"]["content"], "Rust answered");
+        assert_eq!(*wallet.0.lock().unwrap(), vec![5, 8]);
+        assert_eq!(*payments.0.lock().unwrap(), 8);
+
+        let oversized = vec![b' '; 8 * 1024 * 1024 + 1];
+        let rejected = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/chat/completions")
+                    .header("host", "127.0.0.1:8787")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(oversized))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(*wallet.0.lock().unwrap(), vec![5, 8]);
+        assert_eq!(*payments.0.lock().unwrap(), 8);
+    }
 }
