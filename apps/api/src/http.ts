@@ -7,6 +7,8 @@ import { Effect } from "effect";
 export type ObserveDelivery = (callback: (sent: boolean) => void) => void;
 export type HttpHandler = (request: Request, observeDelivery: ObserveDelivery) => Effect.Effect<Response>;
 
+const MAX_HTTP_BODY = 8 * 1024 * 1024 + 64 * 1024;
+
 export function createHttpService(handler: HttpHandler, tls?: ServerOptions) {
   const listener = (request: IncomingMessage, response: ServerResponse) => {
     void Effect.runPromise(respond(request, response, handler));
@@ -32,7 +34,7 @@ function respond(incoming: IncomingMessage, outgoing: ServerResponse, handler: H
       if (part.done) break;
       const chunk = part.value;
       size += chunk.length;
-      if (size > 1_048_576) {
+      if (size > MAX_HTTP_BODY) {
         outgoing.writeHead(413, { connection: "close", "cache-control": "no-store" }).end();
         yield* Effect.promise<unknown>(() => iterator.return?.() ?? Promise.resolve());
         return;

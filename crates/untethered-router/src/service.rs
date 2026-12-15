@@ -65,7 +65,8 @@ const PAUSE_MAX_MS: u64 = 3_600_000;
 const PAUSE_KEEP_MS: u64 = 604_800_000;
 const PAUSE_LIMIT: usize = 65_536;
 const DEFAULT_MAX_CONCURRENT_REQUESTS: usize = 16;
-const MAX_HTTP_BODY: usize = 1_048_576;
+const MAX_ROUTER_ENVELOPE_BYTES: usize = 64 * 1024;
+const MAX_HTTP_BODY: usize = 8 * 1024 * 1024 + MAX_ROUTER_ENVELOPE_BYTES;
 
 pub const TINFOIL_DEPLOYMENT_PATH: &str = "/v1/router/deployment";
 
@@ -475,7 +476,7 @@ impl ProviderService {
         }
 
         let recorded = expected_first;
-        let remaining_ms = intent.expires_at.saturating_sub(now_ms).min(45_000);
+        let remaining_ms = intent.expires_at.saturating_sub(now_ms).min(90_000);
         let result = self
             .model
             .infer(&input, Duration::from_millis(remaining_ms))

@@ -52,7 +52,7 @@ use crate::payment_http::{matches_token, validate_secret_token};
 use crate::service::ChannelBody;
 
 const RECONCILE: &str = "Reconcile before retrying";
-const MAX_BRIDGE_BODY: usize = 1_048_576;
+const MAX_BRIDGE_BODY: usize = 8 * 1024 * 1024;
 const MAX_ZDE_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 const SPEND_INTENT_PREFIX: &[u8] = b"[\"UNTETHERED_ROUTER_SPEND_INTENT_V2\",";
 

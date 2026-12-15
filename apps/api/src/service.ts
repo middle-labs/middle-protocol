@@ -212,7 +212,7 @@ export function createProviderService(options: ServiceOptions): (request: Reques
         // The first voucher is journaled: every reply from here on reports the journal position.
         const recorded = baseline + upfront;
         const section = Effect.gen(function* () {
-          const signal = AbortSignal.any([request.signal, AbortSignal.timeout(Math.min(45_000, intent.expiresAt - now))]);
+          const signal = AbortSignal.any([request.signal, AbortSignal.timeout(Math.min(90_000, intent.expiresAt - now))]);
           const result = yield* options.model.infer(input, signal);
           signal.throwIfAborted();
           if (result.usage.output > input.maxOutputTokens) {

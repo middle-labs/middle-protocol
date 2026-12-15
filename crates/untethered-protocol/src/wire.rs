@@ -692,7 +692,7 @@ fn parse_internal(
     if messages.is_empty() || !messages.iter().any(|m| m.role != "system") {
         return Err(bad("At least one message is required"));
     }
-    if messages.len() > 512 {
+    if messages.len() > 4096 {
         return Err(bad("Too many messages in request"));
     }
     let tools = parse_tools(dialect, body.get("tools"))?;
