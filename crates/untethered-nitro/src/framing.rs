@@ -12,7 +12,7 @@ use crate::attestation::NitroError;
 pub const FRAME_LIMIT: usize = 16 * 1024;
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 pub const HTTP_TIMEOUT: Duration = Duration::from_secs(120);
-pub const MAX_BODY: usize = 4 * 1024 * 1024;
+pub const MAX_BODY: usize = 8 * 1024 * 1024 + 64 * 1024;
 pub const MAX_RESPONSE: usize = 16 * 1024 * 1024;
 pub const MAX_HEADERS: usize = 16 * 1024;
 

@@ -352,7 +352,9 @@ pub async fn attested_http_over_stream_with_evidence<S: AsyncRead + AsyncWrite +
 ) -> Result<AttestedHttpExchange, NitroError> {
     check_request_target(&req.method, &req.path)?;
     if req.body.len() > MAX_BODY {
-        return Err(NitroError::Rejected("request body exceeds 4 MiB".into()));
+        return Err(NitroError::Rejected(
+            "request body exceeds maximum size".into(),
+        ));
     }
     if matches!(req.method.as_str(), "GET" | "HEAD" | "OPTIONS") && !req.body.is_empty() {
         return Err(NitroError::Rejected("unexpected HTTP body".into()));

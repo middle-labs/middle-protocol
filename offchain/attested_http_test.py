@@ -67,6 +67,19 @@ class AttestedHttpTest(unittest.TestCase):
         with self.assertRaises(tee.Rejected):
             attested_http.normalized_headers([("Content-Length", "9"), ("content-length", "7")])
 
+    def test_max_body_allows_5mib_and_rejects_above_limit(self):
+        self.assertEqual(attested_http.MAX_BODY, 8 * 1024 * 1024 + 64 * 1024)
+        five_mib = b"a" * (5 * 1024 * 1024)
+        self.assertEqual(len(tee.decode_base64(base64.b64encode(five_mib).decode(), attested_http.MAX_BODY)), len(five_mib))
+        oversized = base64.b64encode(b"a" * (attested_http.MAX_BODY + 1)).decode()
+        with self.assertRaises(tee.Rejected):
+            attested_http.http_request(None, "https://provider.example", {
+                "method": "POST",
+                "path": "/v1/router/start",
+                "headers": [],
+                "body": oversized,
+            })
+
     def round_trip(self, tampered, wrong_deployment=False):
         root_key = ec.generate_private_key(ec.SECP384R1())
         root = _certificate("Synthetic Nitro Root", root_key, None, None, ca=True)
