@@ -2094,7 +2094,7 @@ mod tests {
         let svc = ProviderService::new(
             manifest,
             model.clone(),
-            Arc::new(DelayedPayments(Duration::from_millis(45))),
+            Arc::new(DelayedPayments(Duration::from_millis(250))),
             None,
         )
         .unwrap();
@@ -2109,7 +2109,7 @@ mod tests {
                 "path": "/v1/chat/completions",
                 "baseline": "0",
                 "maxCharge": "10",
-                "expiresAt": unix_now_ms() + 20,
+                "expiresAt": unix_now_ms() + 150,
                 "signature": sig,
             },
             "voucher": { "cumulativeUnits": "5", "signature": sig },

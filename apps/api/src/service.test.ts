@@ -572,9 +572,9 @@ test("free routes ignore the label gate", async (t) => {
 });
 
 test("start re-reads clock after payment commit and rejects expired intent with 408", async () => {
-  const slow = fakeChain(() => Effect.promise(() => sleep(45)));
+  const slow = fakeChain(() => Effect.promise(() => sleep(250)));
   const { service, calls } = metered(slow.payments);
-  const expired = await startRequest(service, 0n, "10", 20).sent;
+  const expired = await startRequest(service, 0n, "10", 150).sent;
   assert.equal(expired.status, 408);
   assert.equal(expired.headers.get(CUMULATIVE_HEADER), "5");
   assert.equal(calls.infer, 0);
