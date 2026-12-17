@@ -38,7 +38,7 @@ pub use receipt::{
 };
 pub use wire::{
     format_error, parse_request, parse_token_count_request, render_models, render_result,
-    render_token_count, ContentBlock, Dialect, InferenceRequest, InferenceResult, Message,
-    RenderedBody, RenderedResponse, StopReason, TextBlock, Tool, ToolCallBlock, ToolChoice,
-    ToolResultBlock,
+    render_token_count, ContentBlock, Dialect, ImageBlock, ImageDetail, InferenceRequest,
+    InferenceResult, Message, RenderedBody, RenderedResponse, StopReason, TextBlock, Tool,
+    ToolCallBlock, ToolChoice, ToolResultBlock,
 };

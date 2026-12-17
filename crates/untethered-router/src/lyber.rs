@@ -7,8 +7,8 @@ use serde_json::{json, Map, Value};
 use tokio::sync::mpsc;
 use untethered_protocol::wire::AssistantBlock;
 use untethered_protocol::{
-    ContentBlock, InferenceRequest, InferenceResult, Message, StopReason, TextBlock, TokenUsage,
-    ToolCallBlock, ToolChoice,
+    ContentBlock, ImageDetail, InferenceRequest, InferenceResult, Message, StopReason, TextBlock,
+    TokenUsage, ToolCallBlock, ToolChoice,
 };
 use url::Url;
 use zeroize::Zeroizing;
@@ -72,7 +72,7 @@ impl LyberConfig {
         let model = std::env::var("LYBER_MODEL")
             .ok()
             .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| "deepseek-v4.1-flash-1017-abliterated".into());
+            .unwrap_or_else(|| "deepseek-v4.1-flash-1214-abliterated".into());
         let base_raw = std::env::var("LYBER_BASE_URL")
             .ok()
             .filter(|v| !v.is_empty())
@@ -216,7 +216,9 @@ fn to_messages(messages: &[Message]) -> Result<Vec<Value>, String> {
                             "function": { "name": c.name, "arguments": args }
                         }));
                     }
-                    ContentBlock::ToolResult(_) => return Err(FAILURE.into()),
+                    ContentBlock::Image(_) | ContentBlock::ToolResult(_) => {
+                        return Err(FAILURE.into())
+                    }
                 }
             }
             let joined = texts.join("\n");
@@ -239,15 +241,50 @@ fn to_messages(messages: &[Message]) -> Result<Vec<Value>, String> {
         if !matches!(msg.role.as_str(), "system" | "user" | "tool") {
             return Err(FAILURE.into());
         }
-        let mut texts = Vec::new();
+        let mut pending: Vec<&ContentBlock> = Vec::new();
+        let flush_pending = |pending: &mut Vec<&ContentBlock>, out: &mut Vec<Value>| {
+            if pending.is_empty() {
+                return;
+            }
+            let has_image = pending.iter().any(|b| matches!(b, ContentBlock::Image(_)));
+            if !has_image {
+                let texts: Vec<&str> = pending
+                    .iter()
+                    .filter_map(|b| match b {
+                        ContentBlock::Text(t) => Some(t.text.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                out.push(json!({ "role": msg.role, "content": texts.join("\n") }));
+            } else {
+                let parts: Vec<Value> = pending
+                    .iter()
+                    .filter_map(|b| match b {
+                        ContentBlock::Text(t) => Some(json!({ "type": "text", "text": t.text })),
+                        ContentBlock::Image(img) => {
+                            let mut image_url = Map::new();
+                            image_url.insert("url".into(), json!(img.url));
+                            if let Some(detail) = img.detail {
+                                image_url.insert("detail".into(), json!(detail));
+                            }
+                            Some(json!({
+                                "type": "image_url",
+                                "image_url": Value::Object(image_url)
+                            }))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                out.push(json!({ "role": msg.role, "content": parts }));
+            }
+            pending.clear();
+        };
         for block in &msg.content {
             match block {
-                ContentBlock::Text(t) if msg.role != "tool" => texts.push(t.text.as_str()),
+                ContentBlock::Text(_) if msg.role != "tool" => pending.push(block),
+                ContentBlock::Image(_) if msg.role == "user" => pending.push(block),
                 ContentBlock::ToolResult(r) if msg.role != "system" => {
-                    if !texts.is_empty() {
-                        out.push(json!({ "role": msg.role, "content": texts.join("\n") }));
-                        texts.clear();
-                    }
+                    flush_pending(&mut pending, &mut out);
                     let content = if r.is_error == Some(true) {
                         format!("Error: {}", r.output)
                     } else {
@@ -262,9 +299,7 @@ fn to_messages(messages: &[Message]) -> Result<Vec<Value>, String> {
                 _ => return Err(FAILURE.into()),
             }
         }
-        if !texts.is_empty() {
-            out.push(json!({ "role": msg.role, "content": texts.join("\n") }));
-        }
+        flush_pending(&mut pending, &mut out);
     }
     Ok(out)
 }
@@ -443,30 +478,54 @@ fn parse_lyber_stop_reason(raw: &str) -> Option<StopReason> {
     }
 }
 
+fn image_token_estimate(detail: Option<ImageDetail>) -> usize {
+    match detail {
+        Some(ImageDetail::Low) => 85,
+        None | Some(ImageDetail::Auto | ImageDetail::High | ImageDetail::Original) => 1024,
+    }
+}
+
 pub fn estimate_tokens(request: &InferenceRequest) -> u64 {
-    let mut total: usize = 0;
+    let mut total_text_bytes: usize = 0;
+    let mut image_tokens: usize = 0;
     for msg in &request.messages {
         for block in &msg.content {
             match block {
-                ContentBlock::Text(t) => total += t.text.len(),
-                ContentBlock::ToolCall(c) => {
-                    total += c.name.len()
-                        + serde_json::to_string(&c.input)
-                            .map(|s| s.len())
-                            .unwrap_or(0);
+                ContentBlock::Text(t) => {
+                    total_text_bytes = total_text_bytes.saturating_add(t.text.len())
                 }
-                ContentBlock::ToolResult(r) => total += r.output.len(),
+                ContentBlock::Image(img) => {
+                    image_tokens = image_tokens.saturating_add(image_token_estimate(img.detail));
+                }
+                ContentBlock::ToolCall(c) => {
+                    total_text_bytes = total_text_bytes
+                        .saturating_add(c.name.len())
+                        .saturating_add(
+                            serde_json::to_string(&c.input)
+                                .map(|s| s.len())
+                                .unwrap_or(0),
+                        );
+                }
+                ContentBlock::ToolResult(r) => {
+                    total_text_bytes = total_text_bytes.saturating_add(r.output.len());
+                }
             }
         }
     }
     for tool in &request.tools {
-        total += tool.name.len()
-            + tool.description.as_ref().map(|d| d.len()).unwrap_or(0)
-            + serde_json::to_string(&tool.input_schema)
-                .map(|s| s.len())
-                .unwrap_or(0);
+        total_text_bytes = total_text_bytes
+            .saturating_add(tool.name.len())
+            .saturating_add(tool.description.as_ref().map(|d| d.len()).unwrap_or(0))
+            .saturating_add(
+                serde_json::to_string(&tool.input_schema)
+                    .map(|s| s.len())
+                    .unwrap_or(0),
+            );
     }
-    (total.div_ceil(4) + 4 * request.messages.len()) as u64
+    (total_text_bytes
+        .div_ceil(4)
+        .saturating_add(image_tokens)
+        .saturating_add(4usize.saturating_mul(request.messages.len()))) as u64
 }
 
 impl LocalModel for LyberModel {
@@ -748,7 +807,7 @@ mod tests {
     fn lyber_body_shaping_and_response_parsing_match_js_module() {
         let cfg = LyberConfig {
             api_key: Zeroizing::new("test-key".into()),
-            model: "deepseek-v4.1-flash-1017-abliterated".into(),
+            model: "deepseek-v4.1-flash-1214-abliterated".into(),
             completions_url: Url::parse("https://api.lyber.ai/v1/chat/completions").unwrap(),
             max_output_tokens: 64,
             max_cost_micro_usdc: Some(400_000),
@@ -765,7 +824,7 @@ mod tests {
         .unwrap();
         let (body, limit) = model.build_body(&req).unwrap();
         assert_eq!(limit, 64);
-        assert_eq!(body["model"], "deepseek-v4.1-flash-1017-abliterated");
+        assert_eq!(body["model"], "deepseek-v4.1-flash-1214-abliterated");
         assert_eq!(body["max_tokens"], 64);
         assert!(body.get("reasoning_effort").is_none());
         assert_eq!(body["max_cost_micro_usdc"], 400_000);
@@ -909,6 +968,184 @@ mod tests {
                         cache_write: 0,
                     }
                 );
+            }
+            other => panic!("expected Done, got {other:?}"),
+        }
+        server_task.abort();
+    }
+
+    #[test]
+    fn lyber_forwards_user_image_parts_and_estimates_bounded_image_tokens() {
+        let cfg = LyberConfig {
+            api_key: Zeroizing::new("test-key".into()),
+            model: "deepseek-v4.1-flash-1214-abliterated".into(),
+            completions_url: Url::parse("https://api.lyber.ai/v1/chat/completions").unwrap(),
+            max_output_tokens: 1024,
+            max_cost_micro_usdc: None,
+        };
+        let model = LyberModel::new(cfg).unwrap();
+        let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        let data_uri = format!("data:image/png;base64,{png_b64}");
+
+        // Anthropic base64 image + text + tool_result in one user turn preserves order and converts to OpenAI image_url
+        let req = parse_request(
+            Dialect::Anthropic,
+            &json!({
+                "model": "deepseek-v4.1-flash",
+                "max_tokens": 512,
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        { "type": "tool_result", "tool_use_id": "call_1", "content": "ok" },
+                        { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": png_b64 } },
+                        { "type": "text", "text": "What is in this screenshot?" }
+                    ]
+                }]
+            }),
+        )
+        .unwrap();
+        let (body, _) = model.build_body(&req).unwrap();
+        assert_eq!(
+            body["messages"],
+            json!([
+                { "role": "tool", "tool_call_id": "call_1", "content": "ok" },
+                {
+                    "role": "user",
+                    "content": [
+                        { "type": "image_url", "image_url": { "url": data_uri } },
+                        { "type": "text", "text": "What is in this screenshot?" }
+                    ]
+                }
+            ])
+        );
+
+        // Chat Completions with explicit detail preserves detail and estimates 85 tokens for low detail
+        let low_req = parse_request(
+            Dialect::Chat,
+            &json!({
+                "model": "deepseek-v4.1-flash",
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        { "type": "image_url", "image_url": { "url": data_uri, "detail": "low" } },
+                        { "type": "text", "text": "hi" }
+                    ]
+                }]
+            }),
+        )
+        .unwrap();
+        let (low_body, _) = model.build_body(&low_req).unwrap();
+        assert_eq!(
+            low_body["messages"][0]["content"][0],
+            json!({ "type": "image_url", "image_url": { "url": data_uri, "detail": "low" } })
+        );
+        // 2 bytes text -> ceil(2/4)=1, low image=85, 1 message=+4 => 90 tokens (not base64 byte length!)
+        assert_eq!(estimate_tokens(&low_req), 90);
+        // High/default image adds 1024 tokens regardless of base64 payload size
+        assert_eq!(
+            estimate_tokens(&req),
+            ("ok".len() + "What is in this screenshot?".len()).div_ceil(4) as u64 + 1024 + 4
+        );
+
+        // Non-user roles containing ContentBlock::Image must fail closed inside to_messages
+        for bad_role in ["system", "assistant", "tool"] {
+            let err = to_messages(&[Message {
+                role: bad_role.into(),
+                content: vec![ContentBlock::Image(untethered_protocol::ImageBlock {
+                    block_type: "image".into(),
+                    url: data_uri.clone(),
+                    detail: None,
+                })],
+            }])
+            .unwrap_err();
+            assert_eq!(err, FAILURE);
+        }
+    }
+
+    #[tokio::test]
+    async fn lyber_infer_stream_forwards_user_image_parts() {
+        use axum::body::Body;
+        use axum::http::StatusCode;
+        use axum::response::Response;
+        use axum::routing::post;
+        use axum::Router;
+        use bytes::Bytes;
+
+        let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        let expected_uri = format!("data:image/png;base64,{png_b64}");
+        let expected_srv = expected_uri.clone();
+
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move |axum::Json(body): axum::Json<Value>| {
+                let expected = expected_srv.clone();
+                async move {
+                    assert_eq!(body["stream"], true);
+                    assert_eq!(body["messages"][0]["role"], "user");
+                    assert_eq!(body["messages"][0]["content"][0]["type"], "image_url");
+                    assert_eq!(body["messages"][0]["content"][0]["image_url"]["url"], expected);
+                    assert_eq!(body["messages"][0]["content"][1]["type"], "text");
+                    let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(8);
+                    let _ = tx
+                        .send(Ok(Bytes::from_static(
+                            b"data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"A 1x1 pixel.\"}}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1030,\"completion_tokens\":4}}\n\ndata: [DONE]\n\n",
+                        )))
+                        .await;
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header("content-type", "text/event-stream; charset=utf-8")
+                        .body(Body::new(crate::service::ChannelBody::new(rx)))
+                        .unwrap()
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let cfg = LyberConfig {
+            api_key: Zeroizing::new("test-key".into()),
+            model: "deepseek-v4.1-flash-1214-abliterated".into(),
+            completions_url: Url::parse(&format!("http://{addr}/v1/chat/completions")).unwrap(),
+            max_output_tokens: 64,
+            max_cost_micro_usdc: None,
+        };
+        let model = LyberModel::new(cfg).unwrap();
+        let req = parse_request(
+            Dialect::Chat,
+            &json!({
+                "model": "deepseek-v4.1-flash",
+                "stream": true,
+                "max_tokens": 64,
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        { "type": "image_url", "image_url": { "url": expected_uri } },
+                        { "type": "text", "text": "What is this?" }
+                    ]
+                }]
+            }),
+        )
+        .unwrap();
+
+        let mut rx = model
+            .infer_stream(&req, Duration::from_secs(5))
+            .await
+            .unwrap();
+        let first = rx.recv().await.unwrap();
+        match first {
+            ModelStreamEvent::TextDelta(t) => assert_eq!(t, "A 1x1 pixel."),
+            other => panic!("expected TextDelta, got {other:?}"),
+        }
+        let done = rx.recv().await.unwrap();
+        match done {
+            ModelStreamEvent::Done { stop_reason, usage } => {
+                assert_eq!(stop_reason, StopReason::EndTurn);
+                assert_eq!(usage.input, 1030);
+                assert_eq!(usage.output, 4);
             }
             other => panic!("expected Done, got {other:?}"),
         }

@@ -122,12 +122,87 @@ test("stateful features and unsafe or unsupported request forms fail before exec
   for (const feature of [
     { store: true }, { background: true }, { previous_response_id: "resp_1" }, { conversation: "conv_1" },
     { context_management: [{}] }, { tools: [{ type: "web_search" }] },
-    { input: [{ role: "user", content: [{ type: "input_image", image_url: "https://example.com/a" }] }] },
+    { input: [{ role: "user", content: [{ type: "input_image", file_id: "file_123" }] }] },
+    { input: [{ role: "user", content: [{ type: "input_image", image_url: "http://example.com/a.png" }] }] },
+    { input: [{ role: "user", content: [{ type: "input_image", image_url: "https://cdn.example.com\\@169.254.169.254/latest/meta-data" }] }] },
+    { input: [{ role: "user", content: [{ type: "input_image", image_url: "https://@cdn.example.com/a.png" }] }] },
+    { input: [{ role: "user", content: [{ type: "input_image", image_url: "https://127.0.0.1/a.png" }] }] },
+    { input: [{ role: "user", content: [{ type: "input_image", image_url: "https://127.0.0.1../a.png" }] }] },
+    { input: [{ role: "user", content: [{ type: "input_image", image_url: "https://169.254.169.254../latest/meta-data" }] }] },
+    { input: [{ role: "user", content: [{ type: "input_image", image_url: "https://.foo/a.png" }] }] },
+    { input: [{ role: "user", content: [{ type: "input_image", image_url: "https://192.0.0.1/a.png" }] }] },
+    { input: [{ role: "user", content: [{ type: "input_image", image_url: "https://[fdaa:0:1::2]/a.png" }] }] },
+    { input: [{ role: "user", content: [{ type: "input_image", image_url: "https://[2002:7f00:0001::1]/a.png" }] }] },
+    { input: [{ role: "user", content: [{ type: "input_image", image_url: "https://[2001:0::1]/a.png" }] }] },
+    { input: [{ role: "user", content: [{ type: "input_image", image_url: "https://[3fff::1]/a.png" }] }] },
+    { input: [{ role: "user", content: [{ type: "input_image", image_url: "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=" }] }] },
   ]) {
     assert.throws(() => parseRequest("responses", { ...request, ...feature }))
   }
   assert.throws(() => parseRequest("chat", { model: "test", messages: [{ role: "user", content: "text" }], max_tokens: -1 }))
   assert.throws(() => parseRequest("anthropic", { model: "test", messages: [{ role: "user", content: "text" }] }))
+})
+
+test("image inputs parse and validate identically across Chat, Responses, and Anthropic dialects", () => {
+  const pngB64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+  const dataUri = `data:image/png;base64,${pngB64}`
+
+  const chat = parseRequest("chat", {
+    model: "deepseek-v4.1-flash",
+    messages: [{
+      role: "user",
+      content: [
+        { type: "image_url", image_url: { url: `data:IMAGE/PNG;base64,${pngB64}`, detail: "high" } },
+        { type: "text", text: "What is in this image?" },
+      ],
+    }],
+  })
+  assert.deepEqual(chat.messages[0]?.content, [
+    { type: "image", url: dataUri, detail: "high" },
+    { type: "text", text: "What is in this image?" },
+  ])
+
+  const responses = parseRequest("responses", {
+    model: "deepseek-v4.1-flash",
+    input: [{
+      role: "user",
+      content: [
+        { type: "input_image", image_url: "https://cdn.example.com/photo.jpg", detail: "low" },
+        { type: "input_text", text: "Describe it." },
+      ],
+    }],
+  })
+  assert.deepEqual(responses.messages[0]?.content, [
+    { type: "image", url: "https://cdn.example.com/photo.jpg", detail: "low" },
+    { type: "text", text: "Describe it." },
+  ])
+
+  const anthropic = parseRequest("anthropic", {
+    model: "deepseek-v4.1-flash",
+    max_tokens: 64,
+    messages: [{
+      role: "user",
+      content: [
+        { type: "image", source: { type: "base64", media_type: "image/png", data: pngB64 } },
+        { type: "image", source: { type: "url", url: "https://cdn.example.com/chart.webp" } },
+        { type: "text", text: "Compare both." },
+      ],
+    }],
+  })
+  assert.deepEqual(anthropic.messages[0]?.content, [
+    { type: "image", url: dataUri },
+    { type: "image", url: "https://cdn.example.com/chart.webp" },
+    { type: "text", text: "Compare both." },
+  ])
+
+  assert.throws(() => parseRequest("chat", {
+    model: "m",
+    messages: [{ role: "system", content: [{ type: "image_url", image_url: { url: dataUri } }] }],
+  }))
+  assert.throws(() => parseRequest("chat", {
+    model: "m",
+    messages: [{ role: "user", content: Array.from({ length: 17 }, () => ({ type: "image_url", image_url: { url: dataUri } })) }],
+  }), /Too many images/)
 })
 
 test("count, models, and payment errors use dialect-native bodies", async () => {
