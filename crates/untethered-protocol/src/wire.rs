@@ -1,13 +1,20 @@
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use url::{Host, Url};
 use uuid::Uuid;
 
 use crate::manifest::{ProtocolError, TokenUsage};
 
 const MAX_MESSAGES: usize = 4096;
 const MAX_TOOLS: usize = 128;
+const MAX_IMAGES: usize = 16;
+const MAX_IMAGE_URL_LEN: usize = 2048;
+const MAX_IMAGE_DATA_URI_LEN: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dialect {
@@ -56,10 +63,29 @@ pub struct ToolResultBlock {
     pub is_error: Option<bool>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ImageDetail {
+    Auto,
+    Low,
+    High,
+    Original,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageBlock {
+    #[serde(rename = "type")]
+    pub block_type: String,
+    pub url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<ImageDetail>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ContentBlock {
     Text(TextBlock),
+    Image(ImageBlock),
     ToolCall(ToolCallBlock),
     ToolResult(ToolResultBlock),
 }
@@ -273,6 +299,209 @@ fn make_text(value: Option<&Value>, name: &str) -> Result<TextBlock, ProtocolErr
     })
 }
 
+fn is_allowed_image_mime(mime: &str) -> bool {
+    matches!(
+        mime,
+        "image/jpeg" | "image/png" | "image/webp" | "image/gif"
+    )
+}
+
+fn is_public_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    !(ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || ip.is_documentation()
+        || a == 0
+        || (a == 100 && (b & 0xc0) == 64)
+        || (a == 192 && b == 0 && c == 0)
+        || (a == 192 && b == 88 && c == 99)
+        || (a == 198 && (b & 0xfe) == 18)
+        || a >= 240)
+}
+
+fn is_public_ipv6(ip: Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_public_ipv4(v4);
+    }
+    let segs = ip.segments();
+    // Require IANA global unicast (2000::/3), excluding special-purpose, tunneling, and documentation prefixes.
+    let is_global_unicast = (segs[0] & 0xe000) == 0x2000;
+    let is_6to4 = segs[0] == 0x2002;
+    let is_ietf_special = segs[0] == 0x2001 && (segs[1] & 0xfe00) == 0;
+    let is_doc_2001 = segs[0] == 0x2001 && segs[1] == 0x0db8;
+    let is_doc_3fff = segs[0] == 0x3fff && (segs[1] & 0xf000) == 0;
+    is_global_unicast && !is_6to4 && !is_ietf_special && !is_doc_2001 && !is_doc_3fff
+}
+
+fn is_allowed_public_domain(domain: &str) -> bool {
+    let lower = domain.to_ascii_lowercase();
+    if lower.is_empty() || lower.starts_with('.') || lower.ends_with('.') || lower.contains("..") {
+        return false;
+    }
+    if lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+        || lower.ends_with(".localdomain")
+        || lower.ends_with(".home.arpa")
+    {
+        return false;
+    }
+    let labels: Vec<&str> = lower.split('.').collect();
+    if labels.len() < 2 {
+        return false;
+    }
+    for label in &labels {
+        if label.is_empty()
+            || label.len() > 63
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return false;
+        }
+    }
+    // Reject all-numeric or 0x-prefixed hex TLDs (prevents IPv4-in-domain bypasses).
+    let tld = labels[labels.len() - 1];
+    if tld.bytes().all(|b| b.is_ascii_digit())
+        || (tld.starts_with("0x") && tld[2..].bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return false;
+    }
+    true
+}
+
+fn validate_https_image_url(raw: &str) -> Result<String, ProtocolError> {
+    if raw.len() > MAX_IMAGE_URL_LEN
+        || raw
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace() || b == b'\\')
+    {
+        return Err(bad("Image URL is invalid"));
+    }
+    if !raw
+        .as_bytes()
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"https://"))
+    {
+        return Err(bad(
+            "Image URL must use https:// on the default port without credentials",
+        ));
+    }
+    let after_scheme = &raw[8..];
+    let authority_end = after_scheme
+        .find(['/', '?', '#'])
+        .unwrap_or(after_scheme.len());
+    let raw_authority = &after_scheme[..authority_end];
+    if raw_authority.is_empty() || raw_authority.contains('@') {
+        return Err(bad(
+            "Image URL must use https:// on the default port without credentials",
+        ));
+    }
+    let parsed = Url::parse(raw).map_err(|_| bad("Image URL is invalid"))?;
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+    {
+        return Err(bad(
+            "Image URL must use https:// on the default port without credentials",
+        ));
+    }
+    match parsed.host() {
+        Some(Host::Domain(domain)) => {
+            if !is_allowed_public_domain(domain) {
+                return Err(bad("Image URL host is not allowed"));
+            }
+        }
+        Some(Host::Ipv4(ip)) => {
+            if !is_public_ipv4(ip) {
+                return Err(bad("Image URL host is not allowed"));
+            }
+        }
+        Some(Host::Ipv6(ip)) => {
+            if !is_public_ipv6(ip) {
+                return Err(bad("Image URL host is not allowed"));
+            }
+        }
+        None => return Err(bad("Image URL host is missing")),
+    }
+    let canonical = parsed.as_str().to_string();
+    if canonical.len() > MAX_IMAGE_URL_LEN {
+        return Err(bad("Image URL is invalid"));
+    }
+    Ok(canonical)
+}
+
+fn validate_base64_image(mime: &str, data: &str) -> Result<String, ProtocolError> {
+    let mime_lower = mime.to_ascii_lowercase();
+    if !is_allowed_image_mime(&mime_lower) {
+        return Err(bad(
+            "Unsupported image media type; expected image/jpeg, image/png, image/webp, or image/gif",
+        ));
+    }
+    let prefix_len = "data:".len() + mime_lower.len() + ";base64,".len();
+    let max_data_len = MAX_IMAGE_DATA_URI_LEN.saturating_sub(prefix_len);
+    if data.is_empty()
+        || data.len() > max_data_len
+        || data
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
+        return Err(bad("Image base64 data is invalid"));
+    }
+    let decoded = BASE64_STANDARD
+        .decode(data)
+        .map_err(|_| bad("Image base64 data is invalid"))?;
+    if decoded.is_empty() {
+        return Err(bad("Image base64 data is invalid"));
+    }
+    Ok(format!("data:{mime_lower};base64,{data}"))
+}
+
+fn validate_image_url(raw: &str) -> Result<String, ProtocolError> {
+    if raw.len() > MAX_IMAGE_DATA_URI_LEN
+        || raw
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
+        return Err(bad("Image URL is invalid"));
+    }
+    if let Some(rest) = raw.strip_prefix("data:") {
+        let Some((meta, data)) = rest.split_once(',') else {
+            return Err(bad("Image data URI must be base64-encoded"));
+        };
+        let Some(mime) = meta.strip_suffix(";base64") else {
+            return Err(bad("Image data URI must be base64-encoded"));
+        };
+        return validate_base64_image(mime, data);
+    }
+    validate_https_image_url(raw)
+}
+
+fn parse_image_detail(value: Option<&Value>) -> Result<Option<ImageDetail>, ProtocolError> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => serde_json::from_value(v.clone())
+            .map(Some)
+            .map_err(|_| bad("Unsupported image detail")),
+    }
+}
+
+fn make_image(url: String, detail: Option<ImageDetail>) -> ImageBlock {
+    ImageBlock {
+        block_type: "image".into(),
+        url,
+        detail,
+    }
+}
+
 fn make_tool_call(
     id: Option<&Value>,
     name: Option<&Value>,
@@ -325,9 +554,18 @@ fn text_content(value: Option<&Value>, allowed: &[&str]) -> Result<Vec<TextBlock
     Ok(out)
 }
 
+fn reserve_image_slot(image_count: &mut usize) -> Result<(), ProtocolError> {
+    *image_count = image_count.saturating_add(1);
+    if *image_count > MAX_IMAGES {
+        return Err(bad("Too many images in request"));
+    }
+    Ok(())
+}
+
 fn anthropic_content(
     value: Option<&Value>,
     role: &str,
+    image_count: &mut usize,
 ) -> Result<Vec<ContentBlock>, ProtocolError> {
     let v = value.unwrap_or(&Value::Null);
     if let Some(s) = v.as_str() {
@@ -342,6 +580,34 @@ fn anthropic_content(
         let part = expect_object(entry, "Content part")?;
         match part.get("type").and_then(Value::as_str) {
             Some("text") => out.push(ContentBlock::Text(make_text(part.get("text"), "Text")?)),
+            Some("image") => {
+                if role != "user" {
+                    return Err(bad("Images are only supported in user messages"));
+                }
+                reserve_image_slot(image_count)?;
+                let source =
+                    expect_object(part.get("source").unwrap_or(&Value::Null), "Image source")?;
+                let url = match source.get("type").and_then(Value::as_str) {
+                    Some("base64") => {
+                        let media_type = expect_string(
+                            source.get("media_type").unwrap_or(&Value::Null),
+                            "Image media_type",
+                        )?;
+                        let data = expect_string(
+                            source.get("data").unwrap_or(&Value::Null),
+                            "Image data",
+                        )?;
+                        validate_base64_image(media_type, data)?
+                    }
+                    Some("url") => {
+                        let raw_url =
+                            expect_string(source.get("url").unwrap_or(&Value::Null), "Image URL")?;
+                        validate_https_image_url(raw_url)?
+                    }
+                    _ => return Err(bad("This Anthropic image source is unsupported")),
+                };
+                out.push(ContentBlock::Image(make_image(url, None)));
+            }
             Some("tool_use") if role == "assistant" => {
                 out.push(ContentBlock::ToolCall(make_tool_call(
                     part.get("id"),
@@ -371,6 +637,7 @@ fn anthropic_content(
 
 fn anthropic_messages(body: &Map<String, Value>) -> Result<Vec<Message>, ProtocolError> {
     let mut messages = Vec::new();
+    let mut image_count = 0usize;
     if let Some(system) = body.get("system") {
         messages.push(Message {
             role: "system".into(),
@@ -394,10 +661,90 @@ fn anthropic_messages(body: &Map<String, Value>) -> Result<Vec<Message>, Protoco
         let role = role.unwrap();
         messages.push(Message {
             role: role.to_string(),
-            content: anthropic_content(item.get("content"), role)?,
+            content: anthropic_content(item.get("content"), role, &mut image_count)?,
         });
     }
     Ok(messages)
+}
+
+fn chat_content(
+    value: Option<&Value>,
+    role: &str,
+    image_count: &mut usize,
+) -> Result<Vec<ContentBlock>, ProtocolError> {
+    let v = value.unwrap_or(&Value::Null);
+    if let Some(s) = v.as_str() {
+        return Ok(vec![ContentBlock::Text(TextBlock {
+            block_type: "text".into(),
+            text: s.to_string(),
+        })]);
+    }
+    let items = expect_array(v, "Message content")?;
+    let mut out = Vec::with_capacity(items.len());
+    for entry in items {
+        let part = expect_object(entry, "Content part")?;
+        match part.get("type").and_then(Value::as_str) {
+            Some("text") => out.push(ContentBlock::Text(make_text(part.get("text"), "Text")?)),
+            Some("image_url") => {
+                if role != "user" {
+                    return Err(bad("Images are only supported in user messages"));
+                }
+                reserve_image_slot(image_count)?;
+                let img = expect_object(
+                    part.get("image_url").unwrap_or(&Value::Null),
+                    "Image URL object",
+                )?;
+                let raw_url = expect_string(img.get("url").unwrap_or(&Value::Null), "Image URL")?;
+                let url = validate_image_url(raw_url)?;
+                let detail = parse_image_detail(img.get("detail"))?;
+                out.push(ContentBlock::Image(make_image(url, detail)));
+            }
+            _ => return Err(bad("This content type is unsupported")),
+        }
+    }
+    Ok(out)
+}
+
+fn responses_content(
+    value: Option<&Value>,
+    role: &str,
+    image_count: &mut usize,
+) -> Result<Vec<ContentBlock>, ProtocolError> {
+    let v = value.unwrap_or(&Value::Null);
+    if let Some(s) = v.as_str() {
+        return Ok(vec![ContentBlock::Text(TextBlock {
+            block_type: "text".into(),
+            text: s.to_string(),
+        })]);
+    }
+    let items = expect_array(v, "Message content")?;
+    let mut out = Vec::with_capacity(items.len());
+    for entry in items {
+        let part = expect_object(entry, "Content part")?;
+        match part.get("type").and_then(Value::as_str) {
+            Some("input_text" | "output_text") => {
+                out.push(ContentBlock::Text(make_text(part.get("text"), "Text")?))
+            }
+            Some("input_image") => {
+                if role != "user" {
+                    return Err(bad("Images are only supported in user messages"));
+                }
+                reserve_image_slot(image_count)?;
+                if matches!(part.get("file_id"), Some(f) if !f.is_null()) {
+                    return Err(bad(
+                        "Image file_id references are unsupported; provide image_url",
+                    ));
+                }
+                let raw_url =
+                    expect_string(part.get("image_url").unwrap_or(&Value::Null), "Image URL")?;
+                let url = validate_image_url(raw_url)?;
+                let detail = parse_image_detail(part.get("detail"))?;
+                out.push(ContentBlock::Image(make_image(url, detail)));
+            }
+            _ => return Err(bad("This content type is unsupported")),
+        }
+    }
+    Ok(out)
 }
 
 fn chat_messages(body: &Map<String, Value>) -> Result<Vec<Message>, ProtocolError> {
@@ -406,6 +753,7 @@ fn chat_messages(body: &Map<String, Value>) -> Result<Vec<Message>, ProtocolErro
         return Err(bad("Too many messages in request"));
     }
     let mut messages = Vec::with_capacity(raw_msgs.len());
+    let mut image_count = 0usize;
     for entry in raw_msgs {
         let item = expect_object(entry, "Message")?;
         let raw_role = item.get("role").and_then(Value::as_str);
@@ -438,10 +786,7 @@ fn chat_messages(body: &Map<String, Value>) -> Result<Vec<Message>, ProtocolErro
             if role == "assistant" && matches!(item.get("content"), None | Some(Value::Null)) {
                 Vec::new()
             } else {
-                text_content(item.get("content"), &["text"])?
-                    .into_iter()
-                    .map(ContentBlock::Text)
-                    .collect()
+                chat_content(item.get("content"), role, &mut image_count)?
             };
         if let Some(tool_calls) = item.get("tool_calls") {
             if role != "assistant" {
@@ -497,6 +842,7 @@ fn responses_messages(body: &Map<String, Value>) -> Result<Vec<Message>, Protoco
         return Err(bad("Too many messages in request"));
     }
     messages.reserve(inputs.len());
+    let mut image_count = 0usize;
     for value in inputs {
         let item = expect_object(value, "Input item")?;
         match item.get("type").and_then(Value::as_str) {
@@ -536,10 +882,7 @@ fn responses_messages(body: &Map<String, Value>) -> Result<Vec<Message>, Protoco
         };
         messages.push(Message {
             role: role.to_string(),
-            content: text_content(item.get("content"), &["input_text", "output_text"])?
-                .into_iter()
-                .map(ContentBlock::Text)
-                .collect(),
+            content: responses_content(item.get("content"), role, &mut image_count)?,
         });
     }
     Ok(messages)
@@ -1587,6 +1930,221 @@ mod tests {
         assert_eq!(
             parse_request(Dialect::Responses, &make_responses(4096)).unwrap_err(),
             ProtocolError::Invalid("Too many messages in request".into())
+        );
+    }
+
+    #[test]
+    fn parses_images_across_chat_responses_and_anthropic_dialects() {
+        let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        let data_uri = format!("data:image/png;base64,{png_b64}");
+
+        let chat = parse_request(
+            Dialect::Chat,
+            &json!({
+                "model": "deepseek-v4.1-flash",
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        { "type": "image_url", "image_url": { "url": format!("data:IMAGE/PNG;base64,{png_b64}"), "detail": "high" } },
+                        { "type": "text", "text": "What is in this image?" }
+                    ]
+                }]
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            chat.messages[0].content,
+            vec![
+                ContentBlock::Image(ImageBlock {
+                    block_type: "image".into(),
+                    url: data_uri.clone(),
+                    detail: Some(ImageDetail::High),
+                }),
+                ContentBlock::Text(TextBlock {
+                    block_type: "text".into(),
+                    text: "What is in this image?".into(),
+                }),
+            ]
+        );
+
+        let responses = parse_request(
+            Dialect::Responses,
+            &json!({
+                "model": "deepseek-v4.1-flash",
+                "input": [{
+                    "role": "user",
+                    "content": [
+                        { "type": "input_image", "image_url": "https://cdn.example.com/photo.jpg", "detail": "low" },
+                        { "type": "input_text", "text": "Describe it." }
+                    ]
+                }]
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            responses.messages[0].content,
+            vec![
+                ContentBlock::Image(ImageBlock {
+                    block_type: "image".into(),
+                    url: "https://cdn.example.com/photo.jpg".into(),
+                    detail: Some(ImageDetail::Low),
+                }),
+                ContentBlock::Text(TextBlock {
+                    block_type: "text".into(),
+                    text: "Describe it.".into(),
+                }),
+            ]
+        );
+
+        let anthropic = parse_request(
+            Dialect::Anthropic,
+            &json!({
+                "model": "deepseek-v4.1-flash",
+                "max_tokens": 128,
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": png_b64 } },
+                        { "type": "image", "source": { "type": "url", "url": "https://cdn.example.com/chart.webp" } },
+                        { "type": "text", "text": "Compare both." }
+                    ]
+                }]
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            anthropic.messages[0].content,
+            vec![
+                ContentBlock::Image(ImageBlock {
+                    block_type: "image".into(),
+                    url: data_uri,
+                    detail: None,
+                }),
+                ContentBlock::Image(ImageBlock {
+                    block_type: "image".into(),
+                    url: "https://cdn.example.com/chart.webp".into(),
+                    detail: None,
+                }),
+                ContentBlock::Text(TextBlock {
+                    block_type: "text".into(),
+                    text: "Compare both.".into(),
+                }),
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_unsafe_malformed_non_user_or_excessive_images() {
+        let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        let data_uri = format!("data:image/png;base64,{png_b64}");
+
+        for bad_url in [
+            "aéééé",
+            "a🚀🚀",
+            "http://cdn.example.com/a.png",
+            "https:cdn.example.com/a.png",
+            "https://cdn.example.com\\@169.254.169.254/latest/meta-data",
+            "https://cdn.example.com\\@127.0.0.1:8080/a.png",
+            "https://@cdn.example.com/a.png",
+            "https://:@cdn.example.com/a.png",
+            "https://localhost/a.png",
+            "https://foo.localhost/a.png",
+            "https://service.internal/a.png",
+            "https://.foo/a.png",
+            "https://cdn.example.com./a.png",
+            "https://127.0.0.1/a.png",
+            "https://127.0.0.1../a.png",
+            "https://169.254.169.254/latest/meta-data",
+            "https://169.254.169.254../latest/meta-data",
+            "https://127.1../a.png",
+            "https://0x7f000001../a.png",
+            "https://10.0.0.1/a.png",
+            "https://192.0.0.1/a.png",
+            "https://192.88.99.1/a.png",
+            "https://192.168.1.1/a.png",
+            "https://100.64.0.1/a.png",
+            "https://[::1]/a.png",
+            "https://[fdaa:0:1::2]/a.png",
+            "https://[::ffff:127.0.0.1]/a.png",
+            "https://[2002:7f00:0001::1]/a.png",
+            "https://[2001:0::1]/a.png",
+            "https://[2001:db8::1]/a.png",
+            "https://[3fff::1]/a.png",
+            "https://user:pass@cdn.example.com/a.png",
+            "https://cdn.example.com:8443/a.png",
+            "file:///etc/passwd",
+            "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+            "data:image/png;base64,not-valid-base64!!!",
+            "data:image/png;base64,",
+            "data:image/png,raw",
+        ] {
+            assert!(
+                parse_request(
+                    Dialect::Chat,
+                    &json!({
+                        "model": "m",
+                        "messages": [{ "role": "user", "content": [{ "type": "image_url", "image_url": { "url": bad_url } }] }]
+                    }),
+                )
+                .is_err(),
+                "expected bad URL to be rejected: {bad_url}"
+            );
+        }
+
+        // Reject invalid detail and file_id
+        assert!(parse_request(
+            Dialect::Chat,
+            &json!({
+                "model": "m",
+                "messages": [{ "role": "user", "content": [{ "type": "image_url", "image_url": { "url": data_uri, "detail": "ultra" } }] }]
+            }),
+        )
+        .is_err());
+        assert!(parse_request(
+            Dialect::Responses,
+            &json!({
+                "model": "m",
+                "input": [{ "role": "user", "content": [{ "type": "input_image", "file_id": "file_123" }] }]
+            }),
+        )
+        .is_err());
+
+        // Reject images in system / assistant messages across dialects
+        assert!(parse_request(
+            Dialect::Chat,
+            &json!({
+                "model": "m",
+                "messages": [
+                    { "role": "system", "content": [{ "type": "image_url", "image_url": { "url": data_uri } }] },
+                    { "role": "user", "content": "hi" }
+                ]
+            }),
+        )
+        .is_err());
+        assert!(parse_request(
+            Dialect::Anthropic,
+            &json!({
+                "model": "m",
+                "max_tokens": 16,
+                "messages": [{
+                    "role": "assistant",
+                    "content": [{ "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": png_b64 } }]
+                }]
+            }),
+        )
+        .is_err());
+
+        // Enforce MAX_IMAGES = 16
+        let make_images = |n: usize| -> Value {
+            let parts: Vec<Value> = (0..n)
+                .map(|_| json!({ "type": "image_url", "image_url": { "url": data_uri } }))
+                .collect();
+            json!({ "model": "m", "messages": [{ "role": "user", "content": parts }] })
+        };
+        assert!(parse_request(Dialect::Chat, &make_images(16)).is_ok());
+        assert_eq!(
+            parse_request(Dialect::Chat, &make_images(17)).unwrap_err(),
+            ProtocolError::Invalid("Too many images in request".into())
         );
     }
 }
