@@ -183,18 +183,48 @@ export function buildBridgeTrustReceipt(params: {
       ...(att?.tlsPeerKeySha256 !== undefined ? { tlsPeerKeySha256: att.tlsPeerKeySha256 } : {}),
     };
   } else if ("backend" in manifest.privacy) {
-    if (!att?.quoteSha256 || !att.tlsPeerKeySha256) {
-      return { ok: false, failClosed: true };
-    }
-    privacy = {
-      tier: "attested-e2ee:tinfoil",
-      configRepo: manifest.privacy.configRepo,
-      releaseDigest: manifest.privacy.releaseDigest,
-      quoteSha256: att.quoteSha256,
-      tlsPeerKeySha256: att.tlsPeerKeySha256,
-    };
-    if (att.quoteBase64) {
-      teeQuoteHeaderValue = att.quoteBase64;
+    if (manifest.privacy.backend === "proximus") {
+      if (
+        !att?.quoteSha256 ||
+        !att.gpuEvidenceSha256 ||
+        !att.tlsPeerKeySha256 ||
+        att.tlsPeerKeySha256 !== manifest.privacy.tlsSpkiSha256 ||
+        att.cpu !== manifest.privacy.cpu ||
+        att.measurement !== manifest.privacy.measurement ||
+        att.imageDigest !== manifest.privacy.imageDigest ||
+        att.manifestSha256 !== manifest.privacy.manifestSha256 ||
+        att.verifierEd25519 !== manifest.privacy.verifierEd25519
+      ) {
+        return { ok: false, failClosed: true };
+      }
+      privacy = {
+        tier: "attested-e2ee:proximus",
+        cpu: manifest.privacy.cpu,
+        measurement: manifest.privacy.measurement,
+        imageDigest: manifest.privacy.imageDigest,
+        manifestSha256: manifest.privacy.manifestSha256,
+        verifierEd25519: manifest.privacy.verifierEd25519,
+        quoteSha256: att.quoteSha256,
+        gpuEvidenceSha256: att.gpuEvidenceSha256,
+        tlsPeerKeySha256: att.tlsPeerKeySha256,
+      };
+      if (att.quoteBase64) {
+        teeQuoteHeaderValue = att.quoteBase64;
+      }
+    } else {
+      if (!att?.quoteSha256 || !att.tlsPeerKeySha256) {
+        return { ok: false, failClosed: true };
+      }
+      privacy = {
+        tier: "attested-e2ee:tinfoil",
+        configRepo: manifest.privacy.configRepo,
+        releaseDigest: manifest.privacy.releaseDigest,
+        quoteSha256: att.quoteSha256,
+        tlsPeerKeySha256: att.tlsPeerKeySha256,
+      };
+      if (att.quoteBase64) {
+        teeQuoteHeaderValue = att.quoteBase64;
+      }
     }
   } else {
     if (!att?.quoteSha256 || !att.tlsPeerKeySha256) {

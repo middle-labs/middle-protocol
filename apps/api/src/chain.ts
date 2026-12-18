@@ -3,7 +3,7 @@ import { address, createKeyPairSignerFromBytes, createNoopSigner, getPublicKeyFr
 import { readFile } from "node:fs/promises";
 import { Cause, Effect } from "effect";
 import { asU64, intentBytes, type BuyerWallet, type SignedIntent, type TrustGate, type Voucher } from "@untethered-router/client";
-import { hashManifest, zdeAdmissionHash, type RouteManifest, type TrustReceiptCertification } from "@untethered-router/protocol";
+import { hashManifest, proximusAdmissionHash, zdeAdmissionHash, type RouteManifest, type TrustReceiptCertification } from "@untethered-router/protocol";
 import { judgeIncrement } from "./increment.js";
 import { PaymentRefused, type PaymentAuthorizer } from "./service.js";
 
@@ -177,7 +177,11 @@ function connect(options: ChainOptions) {
     });
     const manifest: LegacyManifest = {
       ...options.manifest, hash: hashManifest(options.manifest),
-      admissionHash: options.manifest.privacy.tier === "zde" ? zdeAdmissionHash(options.manifest) : undefined,
+      admissionHash: options.manifest.privacy.tier === "zde"
+        ? zdeAdmissionHash(options.manifest)
+        : "backend" in options.manifest.privacy && options.manifest.privacy.backend === "proximus"
+          ? proximusAdmissionHash(options.manifest)
+          : undefined,
     };
     return { program, network, manifest };
   });

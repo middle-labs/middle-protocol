@@ -3,6 +3,7 @@ pub mod chain_types;
 mod kani_proofs;
 pub mod manifest;
 pub mod payment;
+pub mod proximus_tee;
 pub mod receipt;
 pub mod wire;
 
@@ -18,14 +19,22 @@ pub use chain_types::{
 pub use manifest::{
     charge_for, decode_manifest, decode_quote, encode_quote, hash_manifest,
     normalize_anthropic_usage, normalize_openai_usage, parse_solana_address, parse_u64_decimal,
-    price_usage, zde_admission_hash, PrivacyPolicy, ProtocolError, Quote, RouteManifest,
-    TokenPrices, TokenUsage, WireQuote,
+    price_usage, proximus_admission_hash, zde_admission_hash, AttestedNitroPrivacy,
+    AttestedProximusPrivacy, AttestedTinfoilPrivacy, PrivacyPolicy, ProtocolError, Quote,
+    RouteManifest, TokenPrices, TokenUsage, WireQuote, ZdePrivacy,
 };
 pub use payment::{
     derive_pq_channel_id, encode_voucher_message, intent_bytes, judge_increment, sign_ed25519,
     verify_ed25519, IncrementClaim, IncrementVerdict, SignedIntent, SpendIntent, Voucher,
     CUMULATIVE_HEADER, PAID_PATHS, PQ_CHANNEL_DOMAIN, ROUTER_RELEASE_PATH, ROUTER_START_PATH,
     ROUTER_STREAM_PATH, VOUCHER_DOMAIN, VOUCHER_LENGTH,
+};
+pub use proximus_tee::{
+    is_valid_proximus_hostname, is_valid_uuid, parse_rfc3339_ms, require_prefixed_sha256,
+    validate_proximus_tee_policy, verify_proximus_tee_receipt, ProximusTeeAttestationResponse,
+    ProximusTeeChallenge, ProximusTeeCpu, ProximusTeeEvidence, ProximusTeePolicy,
+    ProximusTeeReceiptData, VerifiedProximusTeeReceipt, PROXIMUS_MAX_EVIDENCE_BASE64_LEN,
+    PROXIMUS_TEE_VERSION_V1,
 };
 pub use receipt::{
     bucket_timestamp_5m, check_receipt_neutrality, check_receipt_no_forbidden_keys,

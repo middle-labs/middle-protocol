@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
@@ -20,7 +21,8 @@ use bytes::Bytes;
 use ed25519_dalek::SigningKey;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use tokio::sync::mpsc;
+use subtle::ConstantTimeEq;
+use tokio::sync::{mpsc, Mutex as AsyncMutex};
 use untethered_nitro::client::{
     attested_http_request_with_evidence, AttestedEndpointConfig, AttestedHttpRequest,
 };
@@ -35,9 +37,10 @@ use untethered_protocol::receipt::{
 use untethered_protocol::{
     charge_for, check_channel, check_labels, decode_manifest, decode_quote, encode_voucher_message,
     hash_manifest, intent_bytes, parse_label_policy, parse_solana_address, parse_u64_decimal,
-    sign_ed25519, LabelCheckVerdict, PrivacyPolicy, RouteManifest, SignedIntent, SpendIntent,
-    Voucher, CUMULATIVE_HEADER, PAID_PATHS, ROUTER_RELEASE_PATH, ROUTER_START_PATH,
-    ROUTER_STREAM_PATH,
+    sign_ed25519, validate_proximus_tee_policy, verify_proximus_tee_receipt, LabelCheckVerdict,
+    PrivacyPolicy, ProximusTeeAttestationResponse, ProximusTeeCpu, ProximusTeePolicy,
+    RouteManifest, SignedIntent, SpendIntent, VerifiedProximusTeeReceipt, Voucher,
+    CUMULATIVE_HEADER, PAID_PATHS, ROUTER_RELEASE_PATH, ROUTER_START_PATH, ROUTER_STREAM_PATH,
 };
 use url::Url;
 use uuid::Uuid;
@@ -263,6 +266,7 @@ impl BuyerWallet for KeypairWallet {
 #[derive(Debug, Clone)]
 pub enum TransportAttestation {
     Nitro(AttestationEvidence),
+    Proximus(VerifiedProximusTeeReceipt),
     Zde { tls_peer_key_sha256: Option<String> },
 }
 
@@ -622,6 +626,449 @@ impl rustls::client::danger::ServerCertVerifier for ExtraCertVerifier {
         self.provider
             .signature_verification_algorithms
             .supported_schemes()
+    }
+}
+
+#[derive(Debug)]
+struct ProximusPinnedSpkiVerifier {
+    inner: Arc<dyn rustls::client::danger::ServerCertVerifier>,
+    provider: Arc<rustls::crypto::CryptoProvider>,
+    expected_spki_sha256: [u8; 32],
+}
+
+impl rustls::client::danger::ServerCertVerifier for ProximusPinnedSpkiVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        server_name: &rustls::pki_types::ServerName<'_>,
+        ocsp_response: &[u8],
+        now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        let verified = self.inner.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            now,
+        )?;
+        let (_, parsed) = x509_parser::certificate::X509Certificate::from_der(end_entity.as_ref())
+            .map_err(|_| {
+                rustls::Error::InvalidCertificate(rustls::CertificateError::BadEncoding)
+            })?;
+        let actual: [u8; 32] = Sha256::digest(parsed.public_key().raw).into();
+        if !bool::from(actual.ct_eq(&self.expected_spki_sha256)) {
+            return Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::BadSignature,
+            ));
+        }
+        Ok(verified)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &rustls::pki_types::CertificateDer<'_>,
+        _dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        Err(rustls::Error::General("TLS 1.3 is required".into()))
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+const MAX_PROXIMUS_ATTESTATION_BYTES: usize = 2 * 1024 * 1024;
+const PROXIMUS_ATTESTATION_REFRESH_MARGIN_MS: u64 = 5_000;
+
+/// Direct SPKI-pinned TLS 1.3 transport for enrolled Proximus confidential GPU assignments.
+/// Challenges `POST /v1/compute/assignments/{id}/attestation` with a fresh 32-byte buyer nonce,
+/// verifies the `proximus-tee-v1` receipt offline before sending any prompt or voucher, and pins
+/// `tls_spki_sha256` on every direct TLS 1.3 connection to the attested guest hostname.
+pub struct ProximusAttestedBuyerTransport {
+    endpoint: Url,
+    attestation_url: Url,
+    api_key: Zeroizing<String>,
+    policy: ProximusTeePolicy,
+    guest_http: reqwest::Client,
+    control_http: reqwest::Client,
+    cached_receipt: AsyncMutex<Option<VerifiedProximusTeeReceipt>>,
+}
+
+impl ProximusAttestedBuyerTransport {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        endpoint: &str,
+        policy: ProximusTeePolicy,
+        attestation_base_url: &str,
+        api_key: String,
+        extra_ca_cert_path: Option<&str>,
+        allow_pinned_self_signed: bool,
+        resolve_override: Option<std::net::SocketAddr>,
+    ) -> Result<Self, String> {
+        let api_key = Zeroizing::new(api_key);
+        validate_proximus_tee_policy(&policy).map_err(|e| e.to_string())?;
+        if api_key.is_empty() || !api_key.bytes().all(|b| (0x21..=0x7e).contains(&b)) {
+            return Err("PROXIMUS_API_KEY must be non-empty printable ASCII without spaces".into());
+        }
+        let normalized = normalize_https_origin(endpoint).map_err(|e| e.to_string())?;
+        let parsed =
+            Url::parse(&normalized).map_err(|_| "Invalid Proximus TEE endpoint".to_string())?;
+        if parsed.host_str() != Some(policy.hostname.as_str()) {
+            return Err("Manifest endpoint host must match pinned Proximus TEE hostname".into());
+        }
+
+        let mut base = Url::parse(attestation_base_url)
+            .map_err(|_| "Invalid PROXIMUS_API_BASE_URL".to_string())?;
+        let is_loopback = base.scheme() == "http"
+            && matches!(
+                base.host_str(),
+                Some("localhost" | "127.0.0.1" | "[::1]" | "::1")
+            );
+        if !base.username().is_empty()
+            || base.password().is_some()
+            || base.query().is_some()
+            || base.fragment().is_some()
+            || (base.scheme() != "https" && !is_loopback)
+        {
+            return Err("PROXIMUS_API_BASE_URL requires https (or loopback http for tests)".into());
+        }
+        let trimmed = base.path().trim_end_matches('/');
+        let base_prefix = if trimmed.is_empty() || trimmed == "/v1" {
+            ""
+        } else {
+            return Err(
+                "PROXIMUS_API_BASE_URL must be an origin (or /v1) without extra path".into(),
+            );
+        };
+        base.set_path(&format!(
+            "{base_prefix}/v1/compute/assignments/{}/attestation",
+            policy.assignment_id
+        ));
+
+        let spki_bytes = hex::decode(&policy.tls_spki_sha256)
+            .map_err(|_| "Invalid Proximus tls_spki_sha256".to_string())?;
+        let expected_spki_sha256: [u8; 32] = spki_bytes
+            .try_into()
+            .map_err(|_| "Invalid Proximus tls_spki_sha256 length".to_string())?;
+
+        let mut root_store = rustls::RootCertStore::empty();
+        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let mut pinned = Vec::new();
+        if let Some(ca_path) = extra_ca_cert_path {
+            let pem = std::fs::read(ca_path)
+                .map_err(|_| format!("Failed to read extra CA certificate at {ca_path}"))?;
+            let mut cursor = std::io::Cursor::new(&pem);
+            let extra_certs: Vec<rustls::pki_types::CertificateDer<'static>> =
+                rustls_pemfile::certs(&mut cursor)
+                    .collect::<Result<_, _>>()
+                    .map_err(|_| "Invalid extra CA certificate PEM".to_string())?;
+            if extra_certs.is_empty() {
+                return Err("Extra CA certificate file contains no certificates".into());
+            }
+            for cert in extra_certs {
+                if allow_pinned_self_signed {
+                    pinned.push(cert.as_ref().to_vec());
+                    let _ = root_store.add(cert);
+                } else {
+                    root_store
+                        .add(cert)
+                        .map_err(|_| "Invalid CA certificate".to_string())?;
+                }
+            }
+        }
+        let provider = Arc::new(if untethered_nitro::require_pq_from_env() {
+            untethered_nitro::pq_only_crypto_provider()
+        } else {
+            untethered_nitro::pq_preferred_crypto_provider()
+        });
+        let webpki_verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
+            Arc::new(root_store),
+            provider.clone(),
+        )
+        .build()
+        .map_err(|e| e.to_string())?;
+        let inner_verifier: Arc<dyn rustls::client::danger::ServerCertVerifier> =
+            if extra_ca_cert_path.is_some() && allow_pinned_self_signed {
+                Arc::new(ExtraCertVerifier {
+                    inner: webpki_verifier,
+                    pinned,
+                    provider: provider.clone(),
+                })
+            } else {
+                webpki_verifier
+            };
+        let pinned_verifier = Arc::new(ProximusPinnedSpkiVerifier {
+            inner: inner_verifier,
+            provider: provider.clone(),
+            expected_spki_sha256,
+        });
+        let guest_tls = rustls::ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(|e| e.to_string())?
+            .dangerous()
+            .with_custom_certificate_verifier(pinned_verifier)
+            .with_no_client_auth();
+        let mut guest_builder = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(120))
+            .use_preconfigured_tls(guest_tls);
+        if let Some(addr) = resolve_override {
+            guest_builder = guest_builder.resolve(&policy.hostname, addr);
+        }
+        let guest_http = guest_builder.build().map_err(|e| e.to_string())?;
+
+        let control_tls = crate::tls_pq::build_inference_client_tls_config()?;
+        let control_http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .use_preconfigured_tls(control_tls)
+            .build()
+            .map_err(|e| e.to_string())?;
+
+        Ok(Self {
+            endpoint: parsed,
+            attestation_url: base,
+            api_key,
+            policy,
+            guest_http,
+            control_http,
+            cached_receipt: AsyncMutex::new(None),
+        })
+    }
+
+    async fn ensure_fresh_attestation(&self) -> Result<VerifiedProximusTeeReceipt, String> {
+        let mut guard = self.cached_receipt.lock().await;
+        let now_ms = unix_now_ms();
+        if let Some(existing) = guard.as_ref() {
+            if existing.valid_until_ms
+                > now_ms.saturating_add(PROXIMUS_ATTESTATION_REFRESH_MARGIN_MS)
+            {
+                return Ok(existing.clone());
+            }
+        }
+        *guard = None;
+
+        let mut nonce_bytes = [0u8; 32];
+        SystemRandom::new()
+            .fill(&mut nonce_bytes)
+            .map_err(|_| "Failed to generate Proximus attestation nonce".to_string())?;
+        let nonce_hex = hex::encode(nonce_bytes);
+        let challenge_body = json!({
+            "nonce": nonce_hex,
+            "cpu": self.policy.cpu.as_str(),
+            "image_digest": self.policy.image_digest,
+            "manifest_sha256": self.policy.manifest_sha256,
+        });
+
+        let mut resp = self
+            .control_http
+            .post(self.attestation_url.clone())
+            .header("authorization", format!("Bearer {}", self.api_key.as_str()))
+            .header("content-type", "application/json")
+            .header("accept", "application/json")
+            .json(&challenge_body)
+            .send()
+            .await
+            .map_err(|_| "Proximus TEE attestation request failed".to_string())?;
+        if resp.status() != reqwest::StatusCode::OK {
+            return Err("Proximus TEE attestation rejected".into());
+        }
+        let mut buf = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|_| "Proximus TEE attestation stream failed".to_string())?
+        {
+            if buf.len().saturating_add(chunk.len()) > MAX_PROXIMUS_ATTESTATION_BYTES {
+                return Err("Proximus TEE attestation response exceeds size limit".into());
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        let parsed: ProximusTeeAttestationResponse = serde_json::from_slice(&buf)
+            .map_err(|_| "Invalid Proximus TEE attestation JSON".to_string())?;
+        let data = parsed.into_data().map_err(|e| e.to_string())?;
+        let verified = verify_proximus_tee_receipt(&data, &self.policy, &nonce_hex, unix_now_ms())
+            .map_err(|e| e.to_string())?;
+        *guard = Some(verified.clone());
+        Ok(verified)
+    }
+}
+
+impl BuyerTransport for ProximusAttestedBuyerTransport {
+    fn send<'a>(
+        &'a self,
+        method: &'a str,
+        path: &'a str,
+        headers: Vec<(String, String)>,
+        body: Vec<u8>,
+    ) -> Pin<Box<dyn Future<Output = Result<UpstreamResponse, String>> + Send + 'a>> {
+        let method = method.to_string();
+        let path = path.to_string();
+        Box::pin(async move {
+            let attestation = self.ensure_fresh_attestation().await?;
+            if !path.starts_with('/') || path.starts_with("//") {
+                return Err("Request path must be origin-relative".into());
+            }
+            let target = self
+                .endpoint
+                .join(&path)
+                .map_err(|_| "Invalid target path".to_string())?;
+            if target.origin() != self.endpoint.origin()
+                || !target.username().is_empty()
+                || target.password().is_some()
+            {
+                return Err("Request is outside approved Proximus TEE endpoint".into());
+            }
+            let http_method =
+                reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
+            let mut req = self.guest_http.request(http_method, target);
+            for (k, v) in headers {
+                req = req.header(k, v);
+            }
+            if !body.is_empty() {
+                req = req.body(body);
+            }
+            let mut resp = req.send().await.map_err(|e| e.without_url().to_string())?;
+            if resp
+                .content_length()
+                .is_some_and(|n| n > MAX_ZDE_RESPONSE_BYTES as u64)
+            {
+                return Err("Upstream response exceeds maximum size".into());
+            }
+            let status = resp.status().as_u16();
+            let mut out_headers = Vec::new();
+            for (k, v) in resp.headers() {
+                let lower = k.as_str().to_ascii_lowercase();
+                if matches!(
+                    lower.as_str(),
+                    "content-length" | "content-encoding" | "transfer-encoding"
+                ) {
+                    continue;
+                }
+                if let Ok(val) = v.to_str() {
+                    out_headers.push((lower, val.to_string()));
+                }
+            }
+            let mut bytes = Vec::new();
+            while let Some(chunk) = resp
+                .chunk()
+                .await
+                .map_err(|e| e.without_url().to_string())?
+            {
+                if bytes.len().saturating_add(chunk.len()) > MAX_ZDE_RESPONSE_BYTES {
+                    return Err("Upstream response exceeds maximum size".into());
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(UpstreamResponse {
+                status,
+                headers: out_headers,
+                body: bytes,
+                attestation: Some(TransportAttestation::Proximus(attestation)),
+                verified_trust_receipt: None,
+                verified_tee_quote: None,
+            })
+        })
+    }
+
+    fn send_stream<'a>(
+        &'a self,
+        method: &'a str,
+        path: &'a str,
+        headers: Vec<(String, String)>,
+        body: Vec<u8>,
+    ) -> Pin<Box<dyn Future<Output = Result<UpstreamStreamResponse, String>> + Send + 'a>> {
+        let method = method.to_string();
+        let path = path.to_string();
+        Box::pin(async move {
+            let attestation = self.ensure_fresh_attestation().await?;
+            if !path.starts_with('/') || path.starts_with("//") {
+                return Err("Request path must be origin-relative".into());
+            }
+            let target = self
+                .endpoint
+                .join(&path)
+                .map_err(|_| "Invalid target path".to_string())?;
+            if target.origin() != self.endpoint.origin()
+                || !target.username().is_empty()
+                || target.password().is_some()
+            {
+                return Err("Request is outside approved Proximus TEE endpoint".into());
+            }
+            let http_method =
+                reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
+            let mut req = self.guest_http.request(http_method, target);
+            for (k, v) in headers {
+                req = req.header(k, v);
+            }
+            if !body.is_empty() {
+                req = req.body(body);
+            }
+            let mut resp = req.send().await.map_err(|e| e.without_url().to_string())?;
+            let status = resp.status().as_u16();
+            let mut out_headers = Vec::new();
+            for (k, v) in resp.headers() {
+                let lower = k.as_str().to_ascii_lowercase();
+                if matches!(
+                    lower.as_str(),
+                    "content-length" | "content-encoding" | "transfer-encoding"
+                ) {
+                    continue;
+                }
+                if let Ok(val) = v.to_str() {
+                    out_headers.push((lower, val.to_string()));
+                }
+            }
+            let (tx, rx) = mpsc::channel::<Result<Bytes, String>>(64);
+            tokio::spawn(async move {
+                let mut total: usize = 0;
+                loop {
+                    match resp.chunk().await {
+                        Ok(Some(chunk)) => {
+                            total = total.saturating_add(chunk.len());
+                            if total > MAX_ZDE_RESPONSE_BYTES {
+                                let _ = tx
+                                    .send(Err("Upstream stream exceeds maximum size".into()))
+                                    .await;
+                                break;
+                            }
+                            if tx.send(Ok(chunk)).await.is_err() {
+                                break;
+                            }
+                        }
+                        Ok(None) => break,
+                        Err(e) => {
+                            let _ = tx.send(Err(e.without_url().to_string())).await;
+                            break;
+                        }
+                    }
+                }
+            });
+            Ok(UpstreamStreamResponse {
+                status,
+                headers: out_headers,
+                chunks: rx,
+                attestation: Some(TransportAttestation::Proximus(attestation)),
+            })
+        })
     }
 }
 
@@ -1499,6 +1946,41 @@ impl RouterSession {
                     None,
                 )
             }
+            PrivacyPolicy::AttestedProximus(proximus) => {
+                let Some(TransportAttestation::Proximus(ev)) = &reply.attestation else {
+                    return Err(Box::new(failure_response(
+                        502,
+                        "Private inference is unavailable",
+                        path_only,
+                    )));
+                };
+                if ev.cpu.as_str() != proximus.cpu
+                    || ev.measurement != proximus.measurement
+                    || ev.image_digest != proximus.image_digest
+                    || ev.manifest_sha256 != proximus.manifest_sha256
+                    || ev.verifier_ed25519 != proximus.verifier_ed25519
+                    || ev.tls_spki_sha256 != proximus.tls_spki_sha256
+                {
+                    return Err(Box::new(failure_response(
+                        502,
+                        "Private inference is unavailable",
+                        path_only,
+                    )));
+                }
+                (
+                    TrustPrivacy::AttestedProximus {
+                        cpu: ev.cpu.as_str().to_string(),
+                        measurement: ev.measurement.clone(),
+                        image_digest: ev.image_digest.clone(),
+                        manifest_sha256: ev.manifest_sha256.clone(),
+                        verifier_ed25519: ev.verifier_ed25519.clone(),
+                        quote_sha256: ev.cpu_quote_sha256.clone(),
+                        gpu_evidence_sha256: ev.gpu_evidence_sha256.clone(),
+                        tls_peer_key_sha256: ev.tls_spki_sha256.clone(),
+                    },
+                    Some(ev.cpu_quote_base64.clone()),
+                )
+            }
             PrivacyPolicy::AttestedTinfoil(_) => {
                 return Err(Box::new(failure_response(
                     502,
@@ -1592,7 +2074,10 @@ impl RouterSession {
         {
             return None;
         }
-        if !matches!(self.manifest.privacy, PrivacyPolicy::Zde(_)) {
+        if !matches!(
+            self.manifest.privacy,
+            PrivacyPolicy::Zde(_) | PrivacyPolicy::AttestedProximus(_)
+        ) {
             return None;
         }
         {
@@ -1779,6 +2264,34 @@ impl RouterSession {
             st.position = position.clone();
         }
 
+        // Verify and construct the Trust Receipt BEFORE spawning the stream/settlement task
+        // so fail-closed attestation errors never leak a background remainder-voucher settlement.
+        let mut receipt_carrier = UpstreamResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: Vec::new(),
+            attestation: stream_resp.attestation.clone(),
+            verified_trust_receipt: None,
+            verified_tee_quote: None,
+        };
+        if self
+            .emit_trust_receipt(&mut receipt_carrier, self.minimum_charge, path_only)
+            .await
+            .is_err()
+        {
+            busy_guard.release_bridge_on_drop = true;
+            return Some(
+                Response::builder()
+                    .status(StatusCode::BAD_GATEWAY)
+                    .header("content-type", "application/json")
+                    .header("cache-control", "no-store")
+                    .body(Body::from(
+                        failure_response(502, "Private inference is unavailable", path_only).body,
+                    ))
+                    .unwrap(),
+            );
+        }
+
         // Transfer bridge active-slot ownership into the background stream task.
         busy_guard.release_bridge_on_drop = true;
         let (out_tx, out_rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(64);
@@ -1947,19 +2460,6 @@ impl RouterSession {
                 st.position = position.clone();
             }
         });
-
-        // Emit verified Trust Receipt header on response open (including PQ-TLS peer key SPKI).
-        let mut receipt_carrier = UpstreamResponse {
-            status: 200,
-            headers: Vec::new(),
-            body: Vec::new(),
-            attestation: stream_resp.attestation.clone(),
-            verified_trust_receipt: None,
-            verified_tee_quote: None,
-        };
-        let _ = self
-            .emit_trust_receipt(&mut receipt_carrier, self.minimum_charge, path_only)
-            .await;
 
         let mut builder = Response::builder()
             .status(StatusCode::OK)
@@ -2279,6 +2779,51 @@ pub async fn load_buyer_session(opts: BuyerBootstrapOptions) -> Result<Arc<Route
             opts.extra_ca_cert.as_deref(),
             opts.allow_pinned_self_signed,
         )?),
+        PrivacyPolicy::AttestedProximus(proximus) => {
+            let workspace_id = std::env::var("PROXIMUS_WORKSPACE_ID")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| "Set PROXIMUS_WORKSPACE_ID for Proximus TEE routes".to_string())?;
+            let assignment_id = std::env::var("PROXIMUS_ASSIGNMENT_ID")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| "Set PROXIMUS_ASSIGNMENT_ID for Proximus TEE routes".to_string())?;
+            let api_key = std::env::var("PROXIMUS_API_KEY")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| "Set PROXIMUS_API_KEY for Proximus TEE routes".to_string())?;
+            let attestation_base = std::env::var("PROXIMUS_API_BASE_URL")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| "https://api.proximus.sh".to_string());
+            let parsed_endpoint = Url::parse(&manifest.endpoint)
+                .map_err(|_| "Invalid Proximus manifest endpoint".to_string())?;
+            let hostname = parsed_endpoint
+                .host_str()
+                .ok_or_else(|| "Missing host on Proximus manifest endpoint".to_string())?
+                .to_string();
+            let cpu = ProximusTeeCpu::parse(&proximus.cpu).map_err(|e| e.to_string())?;
+            let policy = ProximusTeePolicy {
+                workspace_id,
+                assignment_id,
+                hostname,
+                image_digest: proximus.image_digest.clone(),
+                manifest_sha256: proximus.manifest_sha256.clone(),
+                cpu,
+                measurement: proximus.measurement.clone(),
+                tls_spki_sha256: proximus.tls_spki_sha256.clone(),
+                verifier_ed25519: proximus.verifier_ed25519.clone(),
+            };
+            Arc::new(ProximusAttestedBuyerTransport::new(
+                &manifest.endpoint,
+                policy,
+                &attestation_base,
+                api_key,
+                opts.extra_ca_cert.as_deref(),
+                opts.allow_pinned_self_signed,
+                None,
+            )?)
+        }
         PrivacyPolicy::AttestedTinfoil(_) => {
             return Err(
                 "Tinfoil attested transport is currently served via the Node bridge (`npm run api:bridge`)"
@@ -3897,5 +4442,247 @@ mod tests {
         assert_eq!(rejected.status(), StatusCode::PAYLOAD_TOO_LARGE);
         assert_eq!(*wallet.0.lock().unwrap(), vec![5, 8]);
         assert_eq!(*payments.0.lock().unwrap(), 8);
+    }
+
+    #[tokio::test]
+    async fn proximus_attested_transport_verifies_receipt_and_pins_direct_tls_spki() {
+        use ed25519_dalek::Signer;
+        use sha2::Sha512;
+
+        // 1. Generate self-signed cert for gpu-01.proximus.sh and derive its DER SPKI SHA-256.
+        let cert_key =
+            rcgen::generate_simple_self_signed(vec!["gpu-01.proximus.sh".into()]).unwrap();
+        let cert_der = cert_key.cert.der().to_vec();
+        let cert_pem = cert_key.cert.pem();
+        let key_der = cert_key.signing_key.serialize_der();
+        let (_, parsed_x509) =
+            x509_parser::certificate::X509Certificate::from_der(&cert_der).unwrap();
+        let spki_sha256 = hex::encode(Sha256::digest(parsed_x509.public_key().raw));
+
+        let tmp_cert = std::env::temp_dir().join(format!("prox-tee-test-{}.pem", Uuid::new_v4()));
+        std::fs::write(&tmp_cert, &cert_pem).unwrap();
+
+        // 2. Start direct TLS 1.3 guest server returning 200 OK.
+        let server_provider = Arc::new(untethered_nitro::pq_preferred_crypto_provider());
+        let server_tls = rustls::ServerConfig::builder_with_provider(server_provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![rustls::pki_types::CertificateDer::from(cert_der)],
+                rustls::pki_types::PrivateKeyDer::Pkcs8(
+                    rustls::pki_types::PrivatePkcs8KeyDer::from(key_der),
+                ),
+            )
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_tls));
+        let guest_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let guest_addr = guest_listener.local_addr().unwrap();
+        let guest_task = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = guest_listener.accept().await else {
+                    break;
+                };
+                let acc = acceptor.clone();
+                tokio::spawn(async move {
+                    let Ok(tls) = acc.accept(stream).await else {
+                        return;
+                    };
+                    let app = Router::new().route(
+                        "/v1/models",
+                        axum::routing::get(|| async { r#"{"object":"list","data":[]}"# }),
+                    );
+                    let io = hyper_util::rt::TokioIo::new(tls);
+                    let svc = hyper_util::service::TowerToHyperService::new(app);
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .keep_alive(false)
+                        .serve_connection(io, svc)
+                        .await;
+                });
+            }
+        });
+
+        // 3. Start mock Proximus attestation API returning fresh signed proximus-tee-v1 receipt.
+        let verifier_sk = SigningKey::from_bytes(&[0x77u8; 32]);
+        let verifier_hex = hex::encode(verifier_sk.verifying_key().to_bytes());
+        let workspace_id = "25ef0ec9-2d85-483d-8a07-76a8e0fdff6c".to_string();
+        let assignment_id = "23ec13d9-5bd2-4bba-a359-a45178cccbf9".to_string();
+        let measurement = "ab".repeat(48);
+        let image_digest = format!("sha256:{}", "33".repeat(32));
+        let manifest_sha256 = "44".repeat(32);
+
+        let policy = ProximusTeePolicy {
+            workspace_id: workspace_id.clone(),
+            assignment_id: assignment_id.clone(),
+            hostname: "gpu-01.proximus.sh".into(),
+            image_digest: image_digest.clone(),
+            manifest_sha256: manifest_sha256.clone(),
+            cpu: ProximusTeeCpu::SevSnp,
+            measurement: measurement.clone(),
+            tls_spki_sha256: spki_sha256.clone(),
+            verifier_ed25519: verifier_hex.clone(),
+        };
+
+        let policy_for_mock = policy.clone();
+        let attest_app = Router::new().route(
+            "/v1/compute/assignments/{id}/attestation",
+            axum::routing::post(move |axum::Json(req): axum::Json<Value>| {
+                let p = policy_for_mock.clone();
+                let sk = SigningKey::from_bytes(&[0x77u8; 32]);
+                async move {
+                    let nonce = req["nonce"].as_str().unwrap().to_string();
+                    let server_nonce = "99".repeat(32);
+                    let verified_at = unix_now_ms();
+                    let expires_ms = verified_at + 300_000;
+                    let valid_ms = verified_at + 60_000;
+                    let fmt_iso_ms = |ms: u64| -> String {
+                        let secs = ms / 1000;
+                        let rem_ms = ms % 1000;
+                        let days = (secs / 86_400) as i64;
+                        let tod = secs % 86_400;
+                        let h = tod / 3_600;
+                        let m = (tod % 3_600) / 60;
+                        let s = tod % 60;
+                        let z = days + 719_468;
+                        let era = z.div_euclid(146_097);
+                        let doe = (z - era * 146_097) as u64;
+                        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+                        let y = (yoe as i64) + era * 400;
+                        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+                        let mp = (5 * doy + 2) / 153;
+                        let d = doy - (153 * mp + 2) / 5 + 1;
+                        let mo = if mp < 10 { mp + 3 } else { mp - 9 };
+                        let yr = y + i64::from(mo <= 2);
+                        format!("{yr:04}-{mo:02}-{d:02}T{h:02}:{m:02}:{s:02}.{rem_ms:03}Z")
+                    };
+                    let expires_at = fmt_iso_ms(expires_ms);
+                    let valid_until = fmt_iso_ms(valid_ms);
+                    let report_json = serde_json::to_vec(&json!([
+                        "proximus-tee-v1",
+                        p.workspace_id,
+                        p.assignment_id,
+                        nonce,
+                        server_nonce,
+                        p.hostname,
+                        p.tls_spki_sha256,
+                        p.image_digest,
+                        p.manifest_sha256,
+                        p.cpu.as_str(),
+                        p.measurement,
+                        p.verifier_ed25519,
+                        expires_at,
+                    ]))
+                    .unwrap();
+                    let report_bytes: [u8; 64] = Sha512::digest(&report_json).into();
+                    let report_hex = hex::encode(report_bytes);
+                    let gpu_nonce = hex::encode(Sha256::digest(report_bytes));
+                    let mut cpu_raw = vec![0u8; 256];
+                    cpu_raw[80..144].copy_from_slice(&report_bytes);
+                    cpu_raw[144..192].copy_from_slice(&hex::decode(&p.measurement).unwrap());
+                    let gpu_raw = b"gpu-cc-ok".to_vec();
+                    let cpu_b64 = BASE64.encode(&cpu_raw);
+                    let gpu_b64 = BASE64.encode(&gpu_raw);
+                    let verdict = serde_json::to_vec(&json!([
+                        "proximus-tee-v1",
+                        report_hex,
+                        gpu_nonce,
+                        verified_at,
+                        hex::encode(Sha256::digest(&cpu_raw)),
+                        hex::encode(Sha256::digest(&gpu_raw)),
+                        true,
+                        false,
+                        true,
+                        false,
+                    ]))
+                    .unwrap();
+                    let sig_b64 = BASE64.encode(sk.sign(&verdict).to_bytes());
+                    axum::Json(json!({
+                        "ok": true,
+                        "data": {
+                            "challenge": {
+                                "version": "proximus-tee-v1",
+                                "workspace_id": p.workspace_id,
+                                "assignment_id": p.assignment_id,
+                                "nonce": nonce,
+                                "server_nonce": server_nonce,
+                                "hostname": p.hostname,
+                                "tls_spki_sha256": p.tls_spki_sha256,
+                                "image_digest": p.image_digest,
+                                "manifest_sha256": p.manifest_sha256,
+                                "cpu": p.cpu.as_str(),
+                                "measurement": p.measurement,
+                                "verifier_ed25519": p.verifier_ed25519,
+                                "expires_at": expires_at,
+                                "report_data": report_hex,
+                                "gpu_nonce": gpu_nonce,
+                            },
+                            "evidence": {
+                                "verified_at": verified_at,
+                                "cpu_quote": cpu_b64,
+                                "gpu_evidence": gpu_b64,
+                                "gpu_cc": true,
+                                "debug": false,
+                                "tls_in_guest": true,
+                                "operator_access": false,
+                                "signature": sig_b64,
+                            },
+                            "valid_until": valid_until,
+                        }
+                    }))
+                }
+            }),
+        );
+        let attest_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let attest_addr = attest_listener.local_addr().unwrap();
+        let attest_task = tokio::spawn(async move {
+            let _ = axum::serve(attest_listener, attest_app).await;
+        });
+
+        let endpoint = format!("https://gpu-01.proximus.sh:{}", guest_addr.port());
+        let transport = ProximusAttestedBuyerTransport::new(
+            &endpoint,
+            policy.clone(),
+            &format!("http://{attest_addr}"),
+            "prox_live_test_key".into(),
+            Some(tmp_cert.to_str().unwrap()),
+            true,
+            Some(guest_addr),
+        )
+        .unwrap();
+
+        let resp = transport
+            .send("GET", "/v1/models", vec![], vec![])
+            .await
+            .unwrap();
+        assert_eq!(resp.status, 200);
+        match resp.attestation {
+            Some(TransportAttestation::Proximus(ev)) => {
+                assert_eq!(ev.tls_spki_sha256, spki_sha256);
+                assert_eq!(ev.measurement, measurement);
+            }
+            other => panic!("expected Proximus attestation, got {other:?}"),
+        }
+
+        // Wrong SPKI pin must fail TLS handshake (even when cert is trusted by CA!)
+        let mut wrong_pin_policy = policy.clone();
+        wrong_pin_policy.tls_spki_sha256 = "ff".repeat(32);
+        let bad_transport = ProximusAttestedBuyerTransport::new(
+            &endpoint,
+            wrong_pin_policy,
+            &format!("http://{attest_addr}"),
+            "prox_live_test_key".into(),
+            Some(tmp_cert.to_str().unwrap()),
+            true,
+            Some(guest_addr),
+        )
+        .unwrap();
+        assert!(bad_transport
+            .send("GET", "/v1/models", vec![], vec![])
+            .await
+            .is_err());
+
+        guest_task.abort();
+        attest_task.abort();
+        let _ = std::fs::remove_file(&tmp_cert);
     }
 }

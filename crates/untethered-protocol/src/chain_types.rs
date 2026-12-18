@@ -5,8 +5,8 @@ use ed25519_dalek::VerifyingKey;
 use sha2::{Digest, Sha256};
 
 use crate::manifest::{
-    hash_manifest, parse_solana_address, zde_admission_hash, PrivacyPolicy, ProtocolError,
-    RouteManifest,
+    hash_manifest, parse_solana_address, proximus_admission_hash, zde_admission_hash,
+    PrivacyPolicy, ProtocolError, RouteManifest,
 };
 
 pub const SYSTEM_PROGRAM_ID: [u8; 32] = [0u8; 32];
@@ -269,6 +269,13 @@ pub fn check_admission(
         if record.evidence_hash != admission_hash {
             return Err(ProtocolError::Invalid(
                 "Provider requires a current ZDE policy admission".into(),
+            ));
+        }
+    } else if matches!(manifest.privacy, PrivacyPolicy::AttestedProximus(_)) {
+        let admission_hash = proximus_admission_hash(manifest)?;
+        if record.evidence_hash != admission_hash {
+            return Err(ProtocolError::Invalid(
+                "Provider requires a current Proximus TEE admission".into(),
             ));
         }
     }

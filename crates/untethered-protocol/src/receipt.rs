@@ -5,6 +5,7 @@ use crate::manifest::{
     is_valid_tinfoil_repo, parse_solana_address, parse_u64_decimal, require_digest, ProtocolError,
     MAX_SAFE_INTEGER,
 };
+use crate::proximus_tee::{require_prefixed_sha256, ProximusTeeCpu};
 
 pub const TRUST_RECEIPT_SCHEMA_V1: &str = "untethered.trust-receipt.v1";
 pub const TRUST_RECEIPT_HEADER: &str = "x-untethered-trust-receipt";
@@ -60,6 +61,17 @@ pub enum TrustPrivacy {
         quote_sha256: String,
         tls_peer_key_sha256: String,
     },
+    #[serde(rename = "attested-e2ee:proximus")]
+    AttestedProximus {
+        cpu: String,
+        measurement: String,
+        image_digest: String,
+        manifest_sha256: String,
+        verifier_ed25519: String,
+        quote_sha256: String,
+        gpu_evidence_sha256: String,
+        tls_peer_key_sha256: String,
+    },
     #[serde(rename = "zde")]
     Zde {
         policy_hash: String,
@@ -77,6 +89,7 @@ impl TrustPrivacy {
         match self {
             TrustPrivacy::AttestedNitro { .. } => "attested-e2ee:nitro",
             TrustPrivacy::AttestedTinfoil { .. } => "attested-e2ee:tinfoil",
+            TrustPrivacy::AttestedProximus { .. } => "attested-e2ee:proximus",
             TrustPrivacy::Zde { .. } => "zde",
         }
     }
@@ -84,7 +97,9 @@ impl TrustPrivacy {
     pub fn is_hardware_attested(&self) -> bool {
         matches!(
             self,
-            TrustPrivacy::AttestedNitro { .. } | TrustPrivacy::AttestedTinfoil { .. }
+            TrustPrivacy::AttestedNitro { .. }
+                | TrustPrivacy::AttestedTinfoil { .. }
+                | TrustPrivacy::AttestedProximus { .. }
         )
     }
 
@@ -453,6 +468,25 @@ pub fn validate_trust_receipt_v1(receipt: &TrustReceiptV1) -> Result<(), Protoco
             require_digest(quote_sha256, 64)?;
             require_digest(tls_peer_key_sha256, 64)?;
         }
+        TrustPrivacy::AttestedProximus {
+            cpu,
+            measurement,
+            image_digest,
+            manifest_sha256,
+            verifier_ed25519,
+            quote_sha256,
+            gpu_evidence_sha256,
+            tls_peer_key_sha256,
+        } => {
+            ProximusTeeCpu::parse(cpu)?;
+            require_digest(measurement, 96)?;
+            require_prefixed_sha256(image_digest)?;
+            require_digest(manifest_sha256, 64)?;
+            require_digest(verifier_ed25519, 64)?;
+            require_digest(quote_sha256, 64)?;
+            require_digest(gpu_evidence_sha256, 64)?;
+            require_digest(tls_peer_key_sha256, 64)?;
+        }
         TrustPrivacy::Zde {
             policy_hash,
             tls_peer_key_sha256,
@@ -765,5 +799,33 @@ mod tests {
         let mut null_bucket = sample_zde_value();
         null_bucket["timestampBucket"] = Value::Null;
         assert!(decode_trust_receipt_v1(&null_bucket).is_err());
+    }
+
+    #[test]
+    fn proximus_attested_receipt_validates_as_hardware_attested_and_r1_r2_clean() {
+        let mut val = sample_zde_value();
+        val["privacy"] = json!({
+            "tier": "attested-e2ee:proximus",
+            "cpu": "sev-snp",
+            "measurement": "ab".repeat(48),
+            "imageDigest": format!("sha256:{}", "11".repeat(32)),
+            "manifestSha256": "22".repeat(32),
+            "verifierEd25519": "33".repeat(32),
+            "quoteSha256": "44".repeat(32),
+            "gpuEvidenceSha256": "55".repeat(32),
+            "tlsPeerKeySha256": "66".repeat(32)
+        });
+        let receipt = decode_trust_receipt_v1(&val).unwrap();
+        let verified = verify_trust_receipt_v1(&receipt).unwrap();
+        assert_eq!(verified.tier, "attested-e2ee:proximus");
+        assert!(verified.hardware_attested);
+        assert_eq!(
+            verified.attestation_kind,
+            TrustAttestationKind::HardwareAttestedTee
+        );
+
+        let mut bad_cpu = val.clone();
+        bad_cpu["privacy"]["cpu"] = json!("sgx");
+        assert!(decode_trust_receipt_v1(&bad_cpu).is_err());
     }
 }

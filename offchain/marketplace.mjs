@@ -50,12 +50,17 @@ export async function loadManifest(path) {
   const value = JSON.parse(await readFile(path, 'utf8'));
   // Legacy manifests carry no version. The protocol decodes the rest and rejects retired or unknown versions.
   if (value?.version !== undefined) {
-    const { decodeManifest, hashManifest, zdeAdmissionHash } = await import('@untethered-router/protocol');
+    const { decodeManifest, hashManifest, proximusAdmissionHash, zdeAdmissionHash } = await import('@untethered-router/protocol');
     const manifest = decodeManifest(value);
+    const admissionHash = manifest.privacy.tier === 'zde'
+      ? zdeAdmissionHash(manifest)
+      : manifest.privacy.tier === 'attested-e2ee' && manifest.privacy.backend === 'proximus'
+        ? proximusAdmissionHash(manifest)
+        : undefined;
     return {
       ...manifest,
       hash: hashManifest(manifest),
-      ...(manifest.privacy.tier === 'zde' ? { admissionHash: zdeAdmissionHash(manifest) } : {}),
+      ...(admissionHash ? { admissionHash } : {}),
     };
   }
   if (
@@ -194,6 +199,10 @@ export function checkAdmission(config, record, manifest, now) {
   if (manifest.privacy?.tier === 'zde' &&
     (!manifest.admissionHash || !manifest.admissionHash.equals(Buffer.from(record.evidenceHash)))) {
     throw new Error('Provider requires a current ZDE policy admission');
+  }
+  if (manifest.privacy?.tier === 'attested-e2ee' && manifest.privacy.backend === 'proximus' &&
+    (!manifest.admissionHash || !manifest.admissionHash.equals(Buffer.from(record.evidenceHash)))) {
+    throw new Error('Provider requires a current Proximus TEE admission');
   }
 }
 

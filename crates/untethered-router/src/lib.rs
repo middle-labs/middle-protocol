@@ -5,6 +5,7 @@ pub mod lyber;
 pub mod model;
 pub mod payment_http;
 pub mod pq_voucher;
+pub mod proximus;
 pub mod service;
 pub mod store;
 pub mod tls_pq;

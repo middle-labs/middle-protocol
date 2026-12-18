@@ -132,6 +132,26 @@ export function verifyTrustReceiptV1(input) {
       }
     }
     if (errors.length === 0) checks.push("Attested E2EE (Tinfoil) release, quote, and TLS SPKI hashes valid");
+  } else if (privacy.tier === "attested-e2ee:proximus") {
+    if (privacy.cpu !== "sev-snp" && privacy.cpu !== "tdx") {
+      errors.push("privacy.cpu must be sev-snp or tdx for Proximus TEE tier");
+    }
+    if (typeof privacy.measurement !== "string" || !HEX_96.test(privacy.measurement) || /^0+$/.test(privacy.measurement)) {
+      errors.push("privacy.measurement must be 96 non-zero lowercase hex characters");
+    }
+    if (
+      typeof privacy.imageDigest !== "string" ||
+      !/^sha256:[a-f0-9]{64}$/.test(privacy.imageDigest) ||
+      /^0+$/.test(privacy.imageDigest.slice(7))
+    ) {
+      errors.push("privacy.imageDigest must be sha256:<64-non-zero-hex>");
+    }
+    for (const f of ["manifestSha256", "verifierEd25519", "quoteSha256", "gpuEvidenceSha256", "tlsPeerKeySha256"]) {
+      if (typeof privacy[f] !== "string" || !HEX_64.test(privacy[f]) || /^0+$/.test(privacy[f])) {
+        errors.push(`privacy.${f} must be 64 non-zero lowercase hex characters`);
+      }
+    }
+    if (errors.length === 0) checks.push("Attested E2EE (Proximus TEE) measurement, verifier, quote, GPU evidence, and TLS SPKI hashes valid");
   } else if (privacy.tier === "attested-e2ee:nitro") {
     for (const f of ["pcr0", "pcr3"]) {
       if (typeof privacy[f] !== "string" || !HEX_96.test(privacy[f])) {
@@ -219,6 +239,9 @@ export function matchArtifactDigest(receipt, sha256HexDigest) {
   }
   if (receipt?.privacy?.policyHash === digest) matches.push("privacy.policyHash");
   if (receipt?.privacy?.quoteSha256 === digest) matches.push("privacy.quoteSha256");
+  if (receipt?.privacy?.gpuEvidenceSha256 === digest) matches.push("privacy.gpuEvidenceSha256");
+  if (receipt?.privacy?.manifestSha256 === digest) matches.push("privacy.manifestSha256");
+  if (receipt?.privacy?.imageDigest === `sha256:${digest}`) matches.push("privacy.imageDigest");
   if (receipt?.privacy?.releaseDigest === digest) matches.push("privacy.releaseDigest");
   if (receipt?.registry?.manifestHash === digest) matches.push("registry.manifestHash");
   if (receipt?.registry?.evidenceHash === digest) matches.push("registry.evidenceHash");
