@@ -28,6 +28,7 @@ use untethered_router::chain::SolanaPaymentAuthorizer;
 use untethered_router::lyber::LyberModel;
 use untethered_router::model::{LocalModel, ProcessModel};
 use untethered_router::payment_http::{payment_router, HttpPaymentClient, PaymentAuthorizer};
+use untethered_router::proximus::ProximusModel;
 use untethered_router::service::{ProviderService, TinfoilScope};
 
 #[derive(Debug, Parser)]
@@ -53,6 +54,9 @@ enum Command {
         /// Use the built-in native Rust Lyber AI model adapter (reads LYBER_* env vars).
         #[arg(long)]
         lyber: bool,
+        /// Use the built-in native Rust Proximus model adapter (reads PROXIMUS_* env vars).
+        #[arg(long)]
+        proximus: bool,
     },
     /// Run the isolated payment authorizer and SQLite voucher journal.
     Payments,
@@ -302,11 +306,19 @@ async fn run_serve(
     attested_vsock_port: Option<u32>,
     embedded_payments: bool,
     lyber: bool,
+    proximus: bool,
 ) -> Result<(), String> {
     let manifest = read_manifest()?;
-    let use_lyber = lyber || std::env::var("ROUTER_MODEL_BACKEND").as_deref() == Ok("lyber");
+    let env_backend = std::env::var("ROUTER_MODEL_BACKEND").ok();
+    let use_lyber = lyber || env_backend.as_deref() == Some("lyber");
+    let use_proximus = proximus || env_backend.as_deref() == Some("proximus");
+    if use_lyber && use_proximus {
+        return Err("Select only one model backend (--lyber or --proximus)".into());
+    }
     let model: Arc<dyn LocalModel> = if use_lyber {
         Arc::new(LyberModel::from_env()?)
+    } else if use_proximus {
+        Arc::new(ProximusModel::from_env()?)
     } else {
         Arc::new(ProcessModel::new(env_req("ROUTER_MODEL_EXECUTABLE")?)?)
     };
@@ -394,7 +406,11 @@ async fn run_serve(
                 Err("Unix domain sockets are required for enclave mode".into())
             }
         }
-        PrivacyPolicy::Zde(_) => {
+        PrivacyPolicy::Zde(_) | PrivacyPolicy::AttestedProximus(_) => {
+            let label = match &manifest.privacy {
+                PrivacyPolicy::AttestedProximus(_) => "Attested Proximus TEE",
+                _ => "Declared ZDE",
+            };
             let svc = ProviderService::new(manifest, model, payments, None)?;
             let acceptor =
                 build_tls_acceptor(&env_req("ROUTER_TLS_CERT")?, &env_req("ROUTER_TLS_KEY")?)?;
@@ -405,7 +421,7 @@ async fn run_serve(
                 .parse()
                 .map_err(|_| "Invalid ROUTER_BIND_ADDRESS".to_string())?;
             let listener = TcpListener::bind(addr).await.map_err(|e| e.to_string())?;
-            println!("Declared ZDE inference service ready on https://{addr}");
+            println!("{label} inference service ready on https://{addr}");
             serve_axum_tls(listener, acceptor, svc.into_axum_router()).await
         }
     }
@@ -531,7 +547,8 @@ async fn main() -> ExitCode {
             attested_vsock_port,
             embedded_payments,
             lyber,
-        } => run_serve(attested_vsock_port, embedded_payments, lyber).await,
+            proximus,
+        } => run_serve(attested_vsock_port, embedded_payments, lyber, proximus).await,
         Command::Payments => run_payments().await,
         Command::Bridge => run_bridge().await,
         Command::Ingress => run_ingress_cmd().await,

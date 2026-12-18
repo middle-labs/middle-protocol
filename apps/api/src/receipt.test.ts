@@ -334,6 +334,78 @@ test("buildBridgeTrustReceipt emits valid TrustReceiptV1 across ZDE, Tinfoil, an
     assert.equal(nitroBuilt.teeQuoteHeaderValue, "AQID");
     assert.equal(verifyTrustReceiptV1(nitroBuilt.receipt).tier, "attested-e2ee:nitro");
   }
+
+  // 4. Proximus TEE
+  const proximusManifest = decodeManifest({
+    version: 3,
+    provider,
+    endpoint: "https://gpu-01.proximus.sh",
+    model: "proxy-v4.1-flash",
+    prices: { input: "1000", output: "2000", cacheRead: "0", cacheWrite: "0" },
+    minimumCharge: "1000",
+    privacy: {
+      tier: "attested-e2ee",
+      backend: "proximus",
+      cpu: "sev-snp",
+      measurement: "ab".repeat(48),
+      imageDigest: `sha256:${"11".repeat(32)}`,
+      manifestSha256: "22".repeat(32),
+      tlsSpkiSha256: "33".repeat(32),
+      verifierEd25519: "44".repeat(32),
+    },
+  });
+  const proximusHash = hashManifest(proximusManifest).toString("hex");
+  const missingProximus = buildBridgeTrustReceipt({
+    manifest: proximusManifest,
+    callEvidence: {
+      path: "/v1/chat/completions",
+      costUnits: 1000n,
+      cumulativeUnits: 1000n,
+      manifestHash: proximusHash,
+      provider,
+      program,
+    },
+    providerEvidenceHash: evidenceHash,
+    certifications: [],
+    config,
+  });
+  assert.deepEqual(missingProximus, { ok: false, failClosed: true });
+
+  const proximusBuilt = buildBridgeTrustReceipt({
+    manifest: proximusManifest,
+    callEvidence: {
+      path: "/v1/chat/completions",
+      costUnits: 1000n,
+      cumulativeUnits: 1000n,
+      manifestHash: proximusHash,
+      provider,
+      program,
+      attestation: {
+        evidenceHash: "55".repeat(32),
+        timestampMs: 1_796_000_000_000,
+        quoteSha256: "66".repeat(32),
+        gpuEvidenceSha256: "77".repeat(32),
+        tlsPeerKeySha256: "33".repeat(32),
+        cpu: "sev-snp",
+        measurement: "ab".repeat(48),
+        imageDigest: `sha256:${"11".repeat(32)}`,
+        manifestSha256: "22".repeat(32),
+        verifierEd25519: "44".repeat(32),
+        quoteBase64: "AQID",
+      },
+    },
+    providerEvidenceHash: evidenceHash,
+    certifications: [],
+    config,
+  });
+  assert.equal(proximusBuilt.ok, true);
+  if (proximusBuilt.ok) {
+    assert.equal(proximusBuilt.teeQuoteHeaderValue, "AQID");
+    const verification = verifyTrustReceiptV1(proximusBuilt.receipt);
+    assert.equal(verification.valid, true);
+    assert.equal(verification.tier, "attested-e2ee:proximus");
+    assert.equal(verification.claims?.hardwareAttested, true);
+  }
 });
 
 test("ReceiptLogSink enforces 0600 permissions, appends JSONL sequentially, rejects symlinks, and warns safely on failure", async (t) => {

@@ -25,11 +25,17 @@ export type AttestationEvidence = Readonly<{
   evidenceHash: string;
   timestampMs: number;
   quoteSha256?: string;
+  gpuEvidenceSha256?: string;
   tlsPeerKeySha256?: string;
   pcr0?: string;
   pcr3?: string;
   releaseDigest?: string;
   configRepo?: string;
+  cpu?: "sev-snp" | "tdx";
+  measurement?: string;
+  imageDigest?: string;
+  manifestSha256?: string;
+  verifierEd25519?: string;
   quoteBase64?: string;
 }>;
 
@@ -246,16 +252,26 @@ export function validateEvidence(raw: unknown): AttestationEvidence | null {
   }
   const rec = raw as Record<string, unknown>;
   let quoteSha256: string | undefined;
+  let gpuEvidenceSha256: string | undefined;
   let tlsPeerKeySha256: string | undefined;
   let pcr0: string | undefined;
   let pcr3: string | undefined;
   let releaseDigest: string | undefined;
   let configRepo: string | undefined;
+  let cpu: "sev-snp" | "tdx" | undefined;
+  let measurement: string | undefined;
+  let imageDigest: string | undefined;
+  let manifestSha256: string | undefined;
+  let verifierEd25519: string | undefined;
   let quoteBase64: string | undefined;
 
   if (rec.quoteSha256 !== undefined) {
     if (!isNonZeroHex(rec.quoteSha256, 64)) return null;
     quoteSha256 = rec.quoteSha256;
+  }
+  if (rec.gpuEvidenceSha256 !== undefined) {
+    if (!isNonZeroHex(rec.gpuEvidenceSha256, 64)) return null;
+    gpuEvidenceSha256 = rec.gpuEvidenceSha256;
   }
   if (rec.tlsPeerKeySha256 !== undefined) {
     if (!isNonZeroHex(rec.tlsPeerKeySha256, 64)) return null;
@@ -289,6 +305,29 @@ export function validateEvidence(raw: unknown): AttestationEvidence | null {
     }
     configRepo = rec.configRepo;
   }
+  if (rec.cpu !== undefined) {
+    if (rec.cpu !== "sev-snp" && rec.cpu !== "tdx") return null;
+    cpu = rec.cpu;
+  }
+  if (rec.measurement !== undefined) {
+    if (!isNonZeroHex(rec.measurement, 96)) return null;
+    measurement = rec.measurement;
+  }
+  if (rec.imageDigest !== undefined) {
+    if (typeof rec.imageDigest !== "string" || !rec.imageDigest.startsWith("sha256:") ||
+      !isNonZeroHex(rec.imageDigest.slice(7), 64)) {
+      return null;
+    }
+    imageDigest = rec.imageDigest;
+  }
+  if (rec.manifestSha256 !== undefined) {
+    if (!isNonZeroHex(rec.manifestSha256, 64)) return null;
+    manifestSha256 = rec.manifestSha256;
+  }
+  if (rec.verifierEd25519 !== undefined) {
+    if (!isNonZeroHex(rec.verifierEd25519, 64)) return null;
+    verifierEd25519 = rec.verifierEd25519;
+  }
   if (rec.quoteBase64 !== undefined) {
     if (typeof rec.quoteBase64 !== "string" || rec.quoteBase64.length === 0 ||
       rec.quoteBase64.length > 24576 || rec.quoteBase64.length % 4 !== 0 ||
@@ -302,11 +341,17 @@ export function validateEvidence(raw: unknown): AttestationEvidence | null {
     evidenceHash: raw.evidenceHash,
     timestampMs: raw.timestampMs,
     ...(quoteSha256 !== undefined ? { quoteSha256 } : {}),
+    ...(gpuEvidenceSha256 !== undefined ? { gpuEvidenceSha256 } : {}),
     ...(tlsPeerKeySha256 !== undefined ? { tlsPeerKeySha256 } : {}),
     ...(pcr0 !== undefined ? { pcr0 } : {}),
     ...(pcr3 !== undefined ? { pcr3 } : {}),
     ...(releaseDigest !== undefined ? { releaseDigest } : {}),
     ...(configRepo !== undefined ? { configRepo } : {}),
+    ...(cpu !== undefined ? { cpu } : {}),
+    ...(measurement !== undefined ? { measurement } : {}),
+    ...(imageDigest !== undefined ? { imageDigest } : {}),
+    ...(manifestSha256 !== undefined ? { manifestSha256 } : {}),
+    ...(verifierEd25519 !== undefined ? { verifierEd25519 } : {}),
     ...(quoteBase64 !== undefined ? { quoteBase64 } : {}),
   };
 }

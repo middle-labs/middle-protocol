@@ -4,6 +4,8 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use url::Url;
 
+use crate::proximus_tee::{require_prefixed_sha256, ProximusTeeCpu};
+
 const TOKENS_PER_MILLION: u128 = 1_000_000;
 pub(crate) const MAX_SAFE_INTEGER: u64 = (1u64 << 53) - 1;
 
@@ -27,9 +29,23 @@ pub struct TokenPrices {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum PrivacyPolicy {
+    AttestedProximus(AttestedProximusPrivacy),
     AttestedTinfoil(AttestedTinfoilPrivacy),
     AttestedNitro(AttestedNitroPrivacy),
     Zde(ZdePrivacy),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AttestedProximusPrivacy {
+    pub tier: String,
+    pub backend: String,
+    pub cpu: String,
+    pub measurement: String,
+    pub image_digest: String,
+    pub manifest_sha256: String,
+    pub tls_spki_sha256: String,
+    pub verifier_ed25519: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,7 +75,9 @@ pub struct ZdePrivacy {
 impl PrivacyPolicy {
     pub fn tier(&self) -> &'static str {
         match self {
-            PrivacyPolicy::AttestedNitro(_) | PrivacyPolicy::AttestedTinfoil(_) => "attested-e2ee",
+            PrivacyPolicy::AttestedNitro(_)
+            | PrivacyPolicy::AttestedTinfoil(_)
+            | PrivacyPolicy::AttestedProximus(_) => "attested-e2ee",
             PrivacyPolicy::Zde(_) => "zde",
         }
     }
@@ -253,6 +271,19 @@ pub fn decode_manifest(input: &Value) -> Result<RouteManifest, ProtocolError> {
     }
 
     match &manifest.privacy {
+        PrivacyPolicy::AttestedProximus(proximus) => {
+            if proximus.tier != "attested-e2ee" || proximus.backend != "proximus" {
+                return Err(ProtocolError::Invalid(
+                    "Invalid route manifest schema".into(),
+                ));
+            }
+            ProximusTeeCpu::parse(&proximus.cpu)?;
+            require_digest(&proximus.measurement, 96)?;
+            require_prefixed_sha256(&proximus.image_digest)?;
+            require_digest(&proximus.manifest_sha256, 64)?;
+            require_digest(&proximus.tls_spki_sha256, 64)?;
+            require_digest(&proximus.verifier_ed25519, 64)?;
+        }
         PrivacyPolicy::AttestedNitro(nitro) => {
             if nitro.tier != "attested-e2ee" {
                 return Err(ProtocolError::Invalid(
@@ -295,6 +326,18 @@ pub fn hash_manifest(manifest: &RouteManifest) -> Result<[u8; 32], ProtocolError
             .map_err(|_| ProtocolError::Invalid("Failed to serialize manifest".into()))?,
     )?;
     let privacy_fields: Value = match &normalized.privacy {
+        PrivacyPolicy::AttestedProximus(proximus) => {
+            serde_json::json!([
+                "attested-e2ee",
+                "proximus",
+                proximus.cpu,
+                proximus.measurement,
+                proximus.image_digest,
+                proximus.manifest_sha256,
+                proximus.tls_spki_sha256,
+                proximus.verifier_ed25519
+            ])
+        }
         PrivacyPolicy::AttestedNitro(nitro) => {
             serde_json::json!(["attested-e2ee", nitro.pcr0, nitro.pcr3])
         }
@@ -338,6 +381,46 @@ pub fn zde_admission_hash(manifest: &RouteManifest) -> Result<[u8; 32], Protocol
     hasher.update(b"untethered-zde-admission-v2\0");
     hasher.update(mhash);
     hasher.update(policy_bytes);
+    Ok(hasher.finalize().into())
+}
+
+pub fn proximus_admission_hash(manifest: &RouteManifest) -> Result<[u8; 32], ProtocolError> {
+    let PrivacyPolicy::AttestedProximus(proximus) = &manifest.privacy else {
+        return Err(ProtocolError::Invalid(
+            "Expected an attested Proximus route".into(),
+        ));
+    };
+    let mhash = hash_manifest(manifest)?;
+    let mut hasher = Sha256::new();
+    hasher.update(b"untethered-proximus-admission-v1\0");
+    hasher.update(mhash);
+    hasher.update(proximus.cpu.as_bytes());
+    hasher.update([0u8]);
+    hasher.update(
+        hex::decode(&proximus.measurement)
+            .map_err(|_| ProtocolError::Invalid("Invalid measurement digest".into()))?,
+    );
+    hasher.update(
+        hex::decode(
+            proximus
+                .image_digest
+                .strip_prefix("sha256:")
+                .ok_or_else(|| ProtocolError::Invalid("Invalid image digest".into()))?,
+        )
+        .map_err(|_| ProtocolError::Invalid("Invalid image digest".into()))?,
+    );
+    hasher.update(
+        hex::decode(&proximus.manifest_sha256)
+            .map_err(|_| ProtocolError::Invalid("Invalid manifest_sha256".into()))?,
+    );
+    hasher.update(
+        hex::decode(&proximus.tls_spki_sha256)
+            .map_err(|_| ProtocolError::Invalid("Invalid tls_spki_sha256".into()))?,
+    );
+    hasher.update(
+        hex::decode(&proximus.verifier_ed25519)
+            .map_err(|_| ProtocolError::Invalid("Invalid verifier_ed25519".into()))?,
+    );
     Ok(hasher.finalize().into())
 }
 
@@ -676,6 +759,61 @@ mod tests {
             "releaseDigest": "45".repeat(32)
         });
         assert!(decode_manifest(&tinfoil).is_ok());
+
+        let mut proximus = sample_route();
+        proximus["privacy"] = json!({
+            "tier": "attested-e2ee",
+            "backend": "proximus",
+            "cpu": "sev-snp",
+            "measurement": "ab".repeat(48),
+            "imageDigest": format!("sha256:{}", "11".repeat(32)),
+            "manifestSha256": "22".repeat(32),
+            "tlsSpkiSha256": "33".repeat(32),
+            "verifierEd25519": "44".repeat(32)
+        });
+        let m_prox = decode_manifest(&proximus).unwrap();
+        assert_eq!(m_prox.privacy.tier(), "attested-e2ee");
+        let h1 = proximus_admission_hash(&m_prox).unwrap();
+        let mut proximus2 = proximus.clone();
+        proximus2["privacy"]["measurement"] = json!("cd".repeat(48));
+        let m_prox2 = decode_manifest(&proximus2).unwrap();
+        assert_ne!(
+            hash_manifest(&m_prox).unwrap(),
+            hash_manifest(&m_prox2).unwrap()
+        );
+        assert_ne!(h1, proximus_admission_hash(&m_prox2).unwrap());
+        let mut bad_cpu = proximus.clone();
+        bad_cpu["privacy"]["cpu"] = json!("sgx");
+        assert!(decode_manifest(&bad_cpu).is_err());
+
+        // Cross-language golden vector matching TypeScript `hashManifest` and `proximusAdmissionHash`.
+        let golden = decode_manifest(&json!({
+            "version": 3,
+            "provider": "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+            "endpoint": "https://gpu-01.proximus.sh/",
+            "model": "proxy-v4.1-flash",
+            "prices": { "input": "1000", "output": "2000", "cacheRead": "50", "cacheWrite": "100" },
+            "minimumCharge": "500",
+            "privacy": {
+                "tier": "attested-e2ee",
+                "backend": "proximus",
+                "cpu": "sev-snp",
+                "measurement": "ab".repeat(48),
+                "imageDigest": format!("sha256:{}", "11".repeat(32)),
+                "manifestSha256": "22".repeat(32),
+                "tlsSpkiSha256": "33".repeat(32),
+                "verifierEd25519": "44".repeat(32)
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            hex::encode(hash_manifest(&golden).unwrap()),
+            "bc49e32d395208f6ca775dcc346d7600e62933700f20a9be6528fc659a803836"
+        );
+        assert_eq!(
+            hex::encode(proximus_admission_hash(&golden).unwrap()),
+            "0a4011ab4618f229abae860737acde304bd310fadc0c62da6673dcbe01bc8922"
+        );
     }
 
     #[test]

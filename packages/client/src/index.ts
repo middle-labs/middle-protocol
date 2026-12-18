@@ -331,19 +331,33 @@ export function createRouterSession(options: RouterClientOptions): RouterSession
     }
   };
 
-  const makeTransport = (attestationCallback?: (ev: AttestationEvidence) => void): typeof fetch =>
-    privacy.tier === "attested-e2ee"
-      ? "backend" in privacy
-        ? createTinfoilFetch({
-          endpoint, configRepo: privacy.configRepo, releaseDigest: privacy.releaseDigest,
-          network: options.network, program: options.program, manifestHash: options.manifestHash,
-        }, attestationCallback ? { onAttestation: attestationCallback } : undefined)
-        : createAttestedFetch({
+  const makeTransport = (attestationCallback?: (ev: AttestationEvidence) => void): typeof fetch => {
+    if (privacy.tier === "attested-e2ee") {
+      if ("backend" in privacy) {
+        if (privacy.backend === "proximus") {
+          throw new Error(
+            "Proximus attested TEE transport requires the native Rust bridge (`untethered-router bridge`)",
+          );
+        }
+        return createTinfoilFetch(
+          {
+            endpoint, configRepo: privacy.configRepo, releaseDigest: privacy.releaseDigest,
+            network: options.network, program: options.program, manifestHash: options.manifestHash,
+          },
+          attestationCallback ? { onAttestation: attestationCallback } : undefined,
+        );
+      }
+      return createAttestedFetch(
+        {
           endpoint, pcr0: privacy.pcr0, pcr3: privacy.pcr3, network: options.network,
           program: options.program, provider: manifest.provider, manifestHash: options.manifestHash,
           python: options.python, helperPath: options.helperPath,
-        }, attestationCallback ? { onAttestation: attestationCallback } : undefined)
-      : routerFetch;
+        },
+        attestationCallback ? { onAttestation: attestationCallback } : undefined,
+      );
+    }
+    return routerFetch;
+  };
 
   const paidTransport = makeTransport(onAttestation);
   const nonPaidTransport = makeTransport();

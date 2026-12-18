@@ -37,7 +37,9 @@ const TEE = fileURLToPath(new URL('./tee.py', import.meta.url));
 const options = Object.fromEntries([
   'manifest', 'provider', 'channel', 'amount', 'ttl', 'fee-bps', 'wallet',
   'treasury', 'guardian', 'verifier', 'mint', 'db', 'port', 'network', 'trusted-pcr0', 'trusted-pcr3',
-  'trusted-policy-hash', 'trusted-release-digest', 'curator', 'name', 'meaning', 'label', 'expires', 'evidence-file',
+  'trusted-policy-hash', 'trusted-release-digest', 'trusted-measurement', 'trusted-image-digest',
+  'trusted-manifest-sha256', 'trusted-verifier-ed25519', 'proximus-receipt', 'proximus-workspace-id',
+  'proximus-assignment-id', 'proximus-nonce', 'curator', 'name', 'meaning', 'label', 'expires', 'evidence-file',
   'operator', 'jurisdiction', 'website', 'note', 'file', 'require-labels', 'min-fees', 'max-bans', 'limit', 'admin',
   'voucher-json', 'voucher-file', 'authority', 'payer', 'max-deposit', 'window-cap', 'window-secs',
   'expected-upgrade-authority', 'expected-admin', 'expected-guardian', 'expected-treasury',
@@ -62,6 +64,7 @@ const usage = `Untethered Router
   register | update-manifest --manifest FILE
   attest --manifest FILE --trusted-pcr0 HEX --trusted-pcr3 HEX [--ttl SECONDS]
   attest --manifest FILE --trusted-release-digest HEX [--ttl SECONDS]  (Tinfoil)
+  attest --manifest FILE --trusted-measurement HEX --trusted-image-digest sha256:HEX --trusted-manifest-sha256 HEX --trusted-verifier-ed25519 HEX --proximus-receipt FILE --proximus-workspace-id UUID --proximus-assignment-id UUID --proximus-nonce HEX [--ttl SECONDS]  (Proximus TEE)
   admit-zde --manifest FILE --trusted-policy-hash HEX [--ttl SECONDS]
   ban | unban --provider ADDRESS [--authority VAULT_PDA --export-tx]
   pause | resume [--authority VAULT_PDA --export-tx]
@@ -257,6 +260,9 @@ async function probeManifest(terms, network, program) {
       endpoint: terms.endpoint, network, program, manifestHash: terms.hash.toString('hex'),
       configRepo: terms.privacy.configRepo, releaseDigest: terms.privacy.releaseDigest,
     });
+  }
+  if (terms.privacy.backend === 'proximus') {
+    throw new Error('Proximus TEE uses POST /v1/compute/assignments/{id}/attestation; pass --proximus-receipt to attest');
   }
   return probeAttestedEndpoint({
     endpoint: terms.endpoint, network, program, provider: terms.provider,
@@ -731,20 +737,56 @@ async function run(command, values, program, wallet, keyBytes) {
       expiresAt = unixNow() + attestationTtl;
     } else {
       const expected = terms.privacy ?? terms;
-      if (expected.backend === 'tinfoil') {
-        if (expected.releaseDigest !== required(values, 'trusted-release-digest').toLowerCase()) {
-          throw new Error('Provider differs from the independently approved Tinfoil release');
+      if (expected.backend === 'proximus') {
+        if (!terms.admissionHash) throw new Error('Use a version 3 Proximus TEE manifest');
+        if (
+          expected.measurement !== required(values, 'trusted-measurement').toLowerCase() ||
+          expected.imageDigest !== required(values, 'trusted-image-digest').toLowerCase() ||
+          expected.manifestSha256 !== required(values, 'trusted-manifest-sha256').toLowerCase() ||
+          expected.verifierEd25519 !== required(values, 'trusted-verifier-ed25519').toLowerCase()
+        ) {
+          throw new Error('Provider differs from the independently approved Proximus TEE policy');
         }
-      } else if (expected.pcr0 !== required(values, 'trusted-pcr0').toLowerCase() ||
-          expected.pcr3 !== required(values, 'trusted-pcr3').toLowerCase()) {
-        throw new Error('Provider measurements differ from the independently approved PCRs');
+        const { verifyProximusTeeReceipt } = await import('@untethered-router/protocol');
+        const rawReceipt = JSON.parse(await readFile(required(values, 'proximus-receipt'), 'utf8'));
+        const verified = verifyProximusTeeReceipt(
+          rawReceipt,
+          {
+            workspace_id: required(values, 'proximus-workspace-id'),
+            assignment_id: required(values, 'proximus-assignment-id'),
+            hostname: new URL(terms.endpoint).hostname.toLowerCase(),
+            cpu: expected.cpu,
+            measurement: expected.measurement,
+            image_digest: expected.imageDigest,
+            manifest_sha256: expected.manifestSha256,
+            tls_spki_sha256: expected.tlsSpkiSha256,
+            verifier_ed25519: expected.verifierEd25519,
+          },
+          required(values, 'proximus-nonce').toLowerCase(),
+        );
+        approval = {
+          privacyTier: 'attested-e2ee:proximus',
+          admissionHash: terms.admissionHash.toString('hex'),
+          cpuQuoteSha256: verified.cpuQuoteSha256,
+          gpuEvidenceSha256: verified.gpuEvidenceSha256,
+        };
+        expiresAt = BigInt(Math.floor(verified.verifiedAtMs / 1000)) + attestationTtl;
+      } else {
+        if (expected.backend === 'tinfoil') {
+          if (expected.releaseDigest !== required(values, 'trusted-release-digest').toLowerCase()) {
+            throw new Error('Provider differs from the independently approved Tinfoil release');
+          }
+        } else if (expected.pcr0 !== required(values, 'trusted-pcr0').toLowerCase() ||
+            expected.pcr3 !== required(values, 'trusted-pcr3').toLowerCase()) {
+          throw new Error('Provider measurements differ from the independently approved PCRs');
+        }
+        const evidence = await probeManifest(terms, await getNetwork(program), program.address);
+        if (!Number.isSafeInteger(evidence.timestampMs) || !/^[a-f0-9]{64}$/.test(evidence.evidenceHash)) {
+          throw new Error('Invalid attestation evidence');
+        }
+        approval = { privacyTier: 'attested-e2ee', evidenceHash: evidence.evidenceHash };
+        expiresAt = BigInt(Math.floor(evidence.timestampMs / 1000)) + attestationTtl;
       }
-      const evidence = await probeManifest(terms, await getNetwork(program), program.address);
-      if (!Number.isSafeInteger(evidence.timestampMs) || !/^[a-f0-9]{64}$/.test(evidence.evidenceHash)) {
-        throw new Error('Invalid attestation evidence');
-      }
-      approval = { privacyTier: 'attested-e2ee', evidenceHash: evidence.evidenceHash };
-      expiresAt = BigInt(Math.floor(evidence.timestampMs / 1000)) + attestationTtl;
     }
     const proofHash = Buffer.from(approval.evidenceHash ?? approval.admissionHash, 'hex');
     await mutate('attestProvider', [Array.from(terms.hash), Array.from(proofHash), expiresAt], {

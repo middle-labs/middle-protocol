@@ -61,3 +61,29 @@ test("verifyTrustReceiptV1 rejects forbidden prompt/wallet keys, retention viola
   const r3 = verifyTrustReceiptV1(withNull);
   assert.equal(r3.ok, false);
 });
+
+test("verifyTrustReceiptV1 accepts valid Proximus TEE receipt and matches artifact digests", async () => {
+  const quoteDigest = await sha256Hex(new TextEncoder().encode("sev-snp-quote-bytes"));
+  const gpuDigest = await sha256Hex(new TextEncoder().encode("nvidia-nr-evidence"));
+  const receipt = structuredClone(VALID_RECEIPT);
+  receipt.privacy = {
+    tier: "attested-e2ee:proximus",
+    cpu: "sev-snp",
+    measurement: "a".repeat(96),
+    imageDigest: `sha256:${"1".repeat(64)}`,
+    manifestSha256: "2".repeat(64),
+    verifierEd25519: "3".repeat(64),
+    quoteSha256: quoteDigest,
+    gpuEvidenceSha256: gpuDigest,
+    tlsPeerKeySha256: "4".repeat(64),
+  };
+
+  const res = verifyTrustReceiptV1(JSON.stringify(receipt));
+  assert.equal(res.ok, true, res.errors.join("; "));
+  assert.deepEqual(matchArtifactDigest(res.receipt, quoteDigest), ["privacy.quoteSha256"]);
+  assert.deepEqual(matchArtifactDigest(res.receipt, gpuDigest), ["privacy.gpuEvidenceSha256"]);
+
+  const badCpu = structuredClone(receipt);
+  badCpu.privacy.cpu = "sgx";
+  assert.equal(verifyTrustReceiptV1(badCpu).ok, false);
+});

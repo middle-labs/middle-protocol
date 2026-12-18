@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
+  PROXIMUS_TEE_VERSION_V1,
   TRUST_RECEIPT_FORBIDDEN_TERMS,
   bucketTimestamp5m,
   chargeFor,
@@ -15,6 +17,8 @@ import {
   normalizeOpenAiUsage,
   parseTrustReceiptV1,
   priceUsage,
+  proximusAdmissionHash,
+  verifyProximusTeeReceipt,
   verifyTrustReceiptV1,
   verifyTrustReceiptV1Json,
   zdeAdmissionHash,
@@ -372,4 +376,171 @@ test("TrustReceiptV1 raw JSON strictness, prototype-chain checks, and bucketTime
     (err: unknown) =>
       err instanceof RangeError && err.message === "Timestamp year out of supported ISO-8601 range",
   );
+});
+
+test("Proximus TEE manifest, admission hash, trust receipt, and proximus-tee-v1 receipt verification", () => {
+  const privacy = {
+    tier: "attested-e2ee" as const,
+    backend: "proximus" as const,
+    cpu: "sev-snp" as const,
+    measurement: "ab".repeat(48),
+    imageDigest: `sha256:${"11".repeat(32)}`,
+    manifestSha256: "22".repeat(32),
+    tlsSpkiSha256: "33".repeat(32),
+    verifierEd25519: "44".repeat(32),
+  };
+  const manifest = decodeManifest({ ...route, privacy });
+  const adm1 = proximusAdmissionHash(manifest);
+  const manifest2 = decodeManifest({
+    ...route,
+    privacy: { ...privacy, measurement: "cd".repeat(48) },
+  });
+  assert.notDeepEqual(hashManifest(manifest), hashManifest(manifest2));
+  assert.notDeepEqual(adm1, proximusAdmissionHash(manifest2));
+
+  // TrustReceiptV1 attested-e2ee:proximus validates cleanly
+  const verifiedReceipt = verifyTrustReceiptV1({
+    schema: "untethered.trust-receipt.v1",
+    timestampBucket: "2026-12-18T00:00:00Z",
+    privacy: {
+      tier: "attested-e2ee:proximus",
+      cpu: "sev-snp",
+      measurement: privacy.measurement,
+      imageDigest: privacy.imageDigest,
+      manifestSha256: privacy.manifestSha256,
+      verifierEd25519: privacy.verifierEd25519,
+      quoteSha256: "55".repeat(32),
+      gpuEvidenceSha256: "66".repeat(32),
+      tlsPeerKeySha256: privacy.tlsSpkiSha256,
+    },
+    registry: {
+      network: "devnet",
+      program: "6LzEzeDg9e3ZXAYQSYUSnfNrKwQ2B1hWwjo822jrfcDP",
+      provider: "DzcFwNKj8XUosomEXaz6dn5yiQdh6oCKy37yZvGwCUgM",
+      manifestHash: hashManifest(manifest).toString("hex"),
+      evidenceHash: adm1.toString("hex"),
+      certifications: [],
+    },
+    retention: { promptStored: false, responseStored: false, cacheRetainedTokens: 0 },
+    payment: { mode: "hosted-credit", costUnits: "200", contentSentToBilling: false },
+  });
+  assert.equal(verifiedReceipt.valid, true, verifiedReceipt.errors.join("; "));
+  assert.equal(verifiedReceipt.tier, "attested-e2ee:proximus");
+  assert.equal(verifiedReceipt.attestationBackend, "proximus");
+  assert.equal(verifiedReceipt.claims?.hardwareAttested, true);
+
+  // Full proximus-tee-v1 receipt verification (SEV-SNP + TDX v5 + tampering checks)
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const spki = publicKey.export({ format: "der", type: "spki" });
+  const verifierHex = spki.subarray(spki.length - 32).toString("hex");
+  const nonce = "aa".repeat(32);
+  const serverNonce = "bb".repeat(32);
+  const nowMs = Date.parse("2026-12-18T00:00:00.000Z");
+  const verifiedAt = nowMs - 1000;
+  const expiresAt = "2026-12-18T00:05:00.000Z";
+  const validUntil = "2026-12-18T00:00:59.000Z";
+
+  for (const cpu of ["sev-snp", "tdx"] as const) {
+    const policy = {
+      workspace_id: "25ef0ec9-2d85-483d-8a07-76a8e0fdff6c",
+      assignment_id: "23ec13d9-5bd2-4bba-a359-a45178cccbf9",
+      hostname: "gpu-01.proximus.sh",
+      image_digest: privacy.imageDigest,
+      manifest_sha256: privacy.manifestSha256,
+      cpu,
+      measurement: privacy.measurement,
+      tls_spki_sha256: privacy.tlsSpkiSha256,
+      verifier_ed25519: verifierHex,
+    };
+    const report = createHash("sha512")
+      .update(
+        JSON.stringify([
+          PROXIMUS_TEE_VERSION_V1,
+          policy.workspace_id,
+          policy.assignment_id,
+          nonce,
+          serverNonce,
+          policy.hostname,
+          policy.tls_spki_sha256,
+          policy.image_digest,
+          policy.manifest_sha256,
+          policy.cpu,
+          policy.measurement,
+          policy.verifier_ed25519,
+          expiresAt,
+        ]),
+      )
+      .digest("hex");
+    const gpuNonce = createHash("sha256").update(Buffer.from(report, "hex")).digest("hex");
+    const cpuRaw = cpu === "sev-snp" ? Buffer.alloc(256, 0) : Buffer.alloc(54 + 600, 0);
+    if (cpu === "sev-snp") {
+      Buffer.from(report, "hex").copy(cpuRaw, 80);
+      Buffer.from(policy.measurement, "hex").copy(cpuRaw, 144);
+    } else {
+      cpuRaw.writeUInt16LE(5, 0);
+      Buffer.from(policy.measurement, "hex").copy(cpuRaw, 54 + 136);
+      Buffer.from(report, "hex").copy(cpuRaw, 54 + 520);
+    }
+    const gpuRaw = Buffer.from("synthetic-gpu-cc-evidence", "utf8");
+    const cpuSha = createHash("sha256").update(cpuRaw).digest("hex");
+    const gpuSha = createHash("sha256").update(gpuRaw).digest("hex");
+    const verdict = Buffer.from(
+      JSON.stringify([
+        PROXIMUS_TEE_VERSION_V1,
+        report,
+        gpuNonce,
+        verifiedAt,
+        cpuSha,
+        gpuSha,
+        true,
+        false,
+        true,
+        false,
+      ]),
+    );
+    const sig = sign(null, verdict, privateKey).toString("base64");
+    const envelope = {
+      ok: true,
+      data: {
+        challenge: {
+          version: PROXIMUS_TEE_VERSION_V1,
+          workspace_id: policy.workspace_id,
+          assignment_id: policy.assignment_id,
+          nonce,
+          server_nonce: serverNonce,
+          hostname: policy.hostname,
+          tls_spki_sha256: policy.tls_spki_sha256,
+          image_digest: policy.image_digest,
+          manifest_sha256: policy.manifest_sha256,
+          cpu: policy.cpu,
+          measurement: policy.measurement,
+          verifier_ed25519: verifierHex,
+          expires_at: expiresAt,
+          report_data: report,
+          gpu_nonce: gpuNonce,
+        },
+        evidence: {
+          verified_at: verifiedAt,
+          cpu_quote: cpuRaw.toString("base64"),
+          gpu_evidence: gpuRaw.toString("base64"),
+          gpu_cc: true,
+          debug: false,
+          tls_in_guest: true,
+          operator_access: false,
+          signature: sig,
+        },
+        valid_until: validUntil,
+      },
+    };
+    const ok = verifyProximusTeeReceipt(envelope, policy, nonce, nowMs);
+    assert.equal(ok.cpu, cpu);
+    assert.equal(ok.cpuQuoteSha256, cpuSha);
+    assert.throws(() => verifyProximusTeeReceipt(envelope, policy, "ff".repeat(32), nowMs));
+    assert.throws(() => verifyProximusTeeReceipt(envelope, policy, nonce, nowMs + 65_000));
+    assert.throws(() => verifyProximusTeeReceipt(envelope, policy, nonce, Number.NaN));
+    // Spoofed ok:false envelope alongside top-level receipt fields must be rejected.
+    assert.throws(() =>
+      verifyProximusTeeReceipt({ ok: false, ...envelope.data }, policy, nonce, nowMs),
+    );
+  }
 });

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createPublicKey, verify as verifyCryptoSignature } from "node:crypto";
 import { address } from "@solana/kit";
 import { Schema } from "effect";
 
@@ -32,6 +32,16 @@ export const RouteManifestSchema = Schema.Struct({
       backend: Schema.Literal("tinfoil"),
       configRepo: Schema.String,
       releaseDigest: Schema.String,
+    }),
+    Schema.Struct({
+      tier: Schema.Literal("attested-e2ee"),
+      backend: Schema.Literal("proximus"),
+      cpu: Schema.Literals(["sev-snp", "tdx"]),
+      measurement: Schema.String,
+      imageDigest: Schema.String,
+      manifestSha256: Schema.String,
+      tlsSpkiSha256: Schema.String,
+      verifierEd25519: Schema.String,
     }),
     Schema.Struct({
       tier: Schema.Literal("zde"),
@@ -95,11 +105,19 @@ export function decodeManifest(input: unknown): RouteManifest {
   if (parseUnits(manifest.minimumCharge) === 0n) throw new TypeError("minimumCharge must be at least 1");
   if (manifest.privacy.tier === "attested-e2ee") {
     if ("backend" in manifest.privacy) {
-      if (!/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[a-zA-Z0-9_.-]{1,100}$/.test(manifest.privacy.configRepo) ||
-          [".", ".."].includes(manifest.privacy.configRepo.split("/")[1])) {
-        throw new TypeError("Invalid Tinfoil configuration repository");
+      if (manifest.privacy.backend === "proximus") {
+        requireDigest(manifest.privacy.measurement, 96);
+        requirePrefixedSha256(manifest.privacy.imageDigest);
+        requireDigest(manifest.privacy.manifestSha256, 64);
+        requireDigest(manifest.privacy.tlsSpkiSha256, 64);
+        requireDigest(manifest.privacy.verifierEd25519, 64);
+      } else {
+        if (!/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[a-zA-Z0-9_.-]{1,100}$/.test(manifest.privacy.configRepo) ||
+            [".", ".."].includes(manifest.privacy.configRepo.split("/")[1])) {
+          throw new TypeError("Invalid Tinfoil configuration repository");
+        }
+        requireDigest(manifest.privacy.releaseDigest, 64);
       }
-      requireDigest(manifest.privacy.releaseDigest, 64);
     } else {
       requireDigest(manifest.privacy.pcr0, 96);
       requireDigest(manifest.privacy.pcr3, 96);
@@ -117,7 +135,18 @@ export function hashManifest(manifest: RouteManifest): Buffer {
   const { provider, endpoint, model, prices, minimumCharge, privacy } = normalized;
   const privacyFields = privacy.tier === "attested-e2ee"
     ? "backend" in privacy
-      ? [privacy.tier, privacy.backend, privacy.configRepo, privacy.releaseDigest]
+      ? privacy.backend === "proximus"
+        ? [
+            privacy.tier,
+            privacy.backend,
+            privacy.cpu,
+            privacy.measurement,
+            privacy.imageDigest,
+            privacy.manifestSha256,
+            privacy.tlsSpkiSha256,
+            privacy.verifierEd25519,
+          ]
+        : [privacy.tier, privacy.backend, privacy.configRepo, privacy.releaseDigest]
       : [privacy.tier, privacy.pcr0, privacy.pcr3]
     : [privacy.tier, privacy.policyHash];
   const canonical = [
@@ -138,6 +167,32 @@ export function zdeAdmissionHash(manifest: RouteManifest): Buffer {
     .update("untethered-zde-admission-v2\0")
     .update(hashManifest(manifest))
     .update(Buffer.from(manifest.privacy.policyHash, "hex"))
+    .digest();
+}
+
+export function proximusAdmissionHash(manifest: RouteManifest): Buffer {
+  if (
+    manifest.privacy.tier !== "attested-e2ee" ||
+    !("backend" in manifest.privacy) ||
+    manifest.privacy.backend !== "proximus"
+  ) {
+    throw new TypeError("Expected an attested Proximus route");
+  }
+  const normalized = decodeManifest(manifest);
+  const privacy = normalized.privacy;
+  if (privacy.tier !== "attested-e2ee" || !("backend" in privacy) || privacy.backend !== "proximus") {
+    throw new TypeError("Expected an attested Proximus route");
+  }
+  return createHash("sha256")
+    .update("untethered-proximus-admission-v1\0")
+    .update(hashManifest(normalized))
+    .update(privacy.cpu, "utf8")
+    .update("\0")
+    .update(Buffer.from(privacy.measurement, "hex"))
+    .update(Buffer.from(privacy.imageDigest.slice("sha256:".length), "hex"))
+    .update(Buffer.from(privacy.manifestSha256, "hex"))
+    .update(Buffer.from(privacy.tlsSpkiSha256, "hex"))
+    .update(Buffer.from(privacy.verifierEd25519, "hex"))
     .digest();
 }
 
@@ -308,6 +363,17 @@ export const TrustReceiptPrivacySchema = Schema.Union([
     quoteSha256: Schema.String,
     tlsPeerKeySha256: Schema.String,
   }),
+  Schema.Struct({
+    tier: Schema.Literal("attested-e2ee:proximus"),
+    cpu: Schema.Literals(["sev-snp", "tdx"]),
+    measurement: Schema.String,
+    imageDigest: Schema.String,
+    manifestSha256: Schema.String,
+    verifierEd25519: Schema.String,
+    quoteSha256: Schema.String,
+    gpuEvidenceSha256: Schema.String,
+    tlsPeerKeySha256: Schema.String,
+  }),
 ]);
 
 export const TrustReceiptCertificationSchema = Schema.Struct({
@@ -369,7 +435,7 @@ export interface TrustReceiptVerificationResult {
   readonly schema?: typeof TRUST_RECEIPT_V1_SCHEMA;
   readonly verificationLevel?: TrustReceiptVerificationLevel;
   readonly tier?: TrustReceiptPrivacy["tier"];
-  readonly attestationBackend?: "nitro" | "tinfoil" | null;
+  readonly attestationBackend?: "nitro" | "tinfoil" | "proximus" | null;
   readonly receipt?: TrustReceiptV1;
   readonly claims?: {
     readonly hardwareAttested: boolean;
@@ -847,10 +913,18 @@ export function decodeTrustReceiptV1(input: unknown): TrustReceiptV1 {
     requireDigest(receipt.privacy.pcr3, 96);
     requireDigest(receipt.privacy.quoteSha256, 64);
     requireDigest(receipt.privacy.tlsPeerKeySha256, 64);
-  } else {
+  } else if (receipt.privacy.tier === "attested-e2ee:tinfoil") {
     requireTinfoilConfigRepo(receipt.privacy.configRepo);
     requireDigest(receipt.privacy.releaseDigest, 64);
     requireDigest(receipt.privacy.quoteSha256, 64);
+    requireDigest(receipt.privacy.tlsPeerKeySha256, 64);
+  } else {
+    requireDigest(receipt.privacy.measurement, 96);
+    requirePrefixedSha256(receipt.privacy.imageDigest);
+    requireDigest(receipt.privacy.manifestSha256, 64);
+    requireDigest(receipt.privacy.verifierEd25519, 64);
+    requireDigest(receipt.privacy.quoteSha256, 64);
+    requireDigest(receipt.privacy.gpuEvidenceSha256, 64);
     requireDigest(receipt.privacy.tlsPeerKeySha256, 64);
   }
 
@@ -931,7 +1005,9 @@ function verifyDecodedTrustReceiptV1(
       ? "nitro"
       : receipt.privacy.tier === "attested-e2ee:tinfoil"
         ? "tinfoil"
-        : null;
+        : receipt.privacy.tier === "attested-e2ee:proximus"
+          ? "proximus"
+          : null;
 
   const expiredCertifications: string[] = [];
   const checks: TrustReceiptVerificationCheck[] = [
@@ -1038,4 +1114,278 @@ export function verifyTrustReceiptV1Json(
   } catch (err) {
     return buildFailedVerificationResult(err);
   }
+}
+
+function requirePrefixedSha256(value: string): void {
+  if (!value.startsWith("sha256:")) {
+    throw new TypeError("Expected sha256:<64-hex> image digest");
+  }
+  requireDigest(value.slice("sha256:".length), 64);
+}
+
+export const PROXIMUS_TEE_VERSION_V1 = "proximus-tee-v1";
+const PROXIMUS_MAX_EVIDENCE_B64 = 524_288;
+const PROXIMUS_UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+const PROXIMUS_HOST_RE = /^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\.proximus\.sh$/;
+const RFC3339_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+const RFC3339_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
+
+export interface ProximusTeePolicy {
+  readonly workspace_id: string;
+  readonly assignment_id: string;
+  readonly hostname: string;
+  readonly image_digest: string;
+  readonly manifest_sha256: string;
+  readonly cpu: "sev-snp" | "tdx";
+  readonly measurement: string;
+  readonly tls_spki_sha256: string;
+  readonly verifier_ed25519: string;
+}
+
+export interface VerifiedProximusTeeReceipt {
+  readonly cpu: "sev-snp" | "tdx";
+  readonly measurement: string;
+  readonly imageDigest: string;
+  readonly manifestSha256: string;
+  readonly tlsSpkiSha256: string;
+  readonly verifierEd25519: string;
+  readonly reportData: string;
+  readonly gpuNonce: string;
+  readonly cpuQuoteSha256: string;
+  readonly gpuEvidenceSha256: string;
+  readonly verifiedAtMs: number;
+  readonly validUntilMs: number;
+}
+
+function decodeStrictBase64(text: unknown, maxLen: number, label: string): Buffer {
+  if (typeof text !== "string" || text.length === 0 || text.length > maxLen) {
+    throw new TypeError(`Invalid ${label} base64 length`);
+  }
+  const bytes = Buffer.from(text, "base64");
+  if (bytes.toString("base64") !== text) {
+    throw new TypeError(`Non-canonical ${label} base64 encoding`);
+  }
+  return bytes;
+}
+
+/**
+ * Offline verification of a `proximus-tee-v1` attestation receipt matching Proximus's
+ * `verify-compute-receipt.mjs` and Rust `untethered_protocol::verify_proximus_tee_receipt`.
+ */
+export function verifyProximusTeeReceipt(
+  source: unknown,
+  policy: ProximusTeePolicy,
+  expectedNonce: string,
+  nowMs: number = Date.now(),
+): VerifiedProximusTeeReceipt {
+  if (!/^[0-9a-f]{64}$/.test(expectedNonce)) {
+    throw new TypeError("Invalid buyer nonce");
+  }
+  if (typeof nowMs !== "number" || !Number.isFinite(nowMs)) {
+    throw new TypeError("Invalid verification timestamp");
+  }
+  if (!PROXIMUS_UUID_RE.test(policy.workspace_id) || !PROXIMUS_UUID_RE.test(policy.assignment_id)) {
+    throw new TypeError("Invalid Proximus policy UUID");
+  }
+  if (!PROXIMUS_HOST_RE.test(policy.hostname)) {
+    throw new TypeError("Invalid Proximus TEE hostname");
+  }
+  requirePrefixedSha256(policy.image_digest);
+  requireDigest(policy.manifest_sha256, 64);
+  requireDigest(policy.measurement, 96);
+  requireDigest(policy.tls_spki_sha256, 64);
+  requireDigest(policy.verifier_ed25519, 64);
+  if (policy.cpu !== "sev-snp" && policy.cpu !== "tdx") {
+    throw new TypeError("Unsupported Proximus TEE CPU");
+  }
+
+  if (!source || typeof source !== "object" || Array.isArray(source)) {
+    throw new TypeError("Invalid Proximus TEE receipt object");
+  }
+  const rec = source as Record<string, unknown>;
+  let data: Record<string, unknown> | undefined;
+  if ("ok" in rec) {
+    if (rec.ok !== true) {
+      throw new TypeError("Proximus TEE attestation response has ok !== true");
+    }
+    data = rec.data as Record<string, unknown> | undefined;
+  } else {
+    data = rec;
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    throw new TypeError("Missing Proximus TEE receipt data");
+  }
+  const c = data.challenge as Record<string, unknown> | undefined;
+  const e = data.evidence as Record<string, unknown> | undefined;
+  const validUntil = data.valid_until;
+  if (
+    !c ||
+    typeof c !== "object" ||
+    Array.isArray(c) ||
+    !e ||
+    typeof e !== "object" ||
+    Array.isArray(e) ||
+    typeof validUntil !== "string"
+  ) {
+    throw new TypeError("Incomplete Proximus TEE receipt");
+  }
+
+  for (const k of [
+    "workspace_id",
+    "assignment_id",
+    "hostname",
+    "image_digest",
+    "manifest_sha256",
+    "measurement",
+    "cpu",
+    "tls_spki_sha256",
+    "verifier_ed25519",
+  ] as const) {
+    if (c[k] !== policy[k]) {
+      throw new TypeError(`Proximus TEE receipt pin mismatch on ${k}`);
+    }
+  }
+  if (c.version !== PROXIMUS_TEE_VERSION_V1) {
+    throw new TypeError("Unsupported Proximus TEE version");
+  }
+  if (c.nonce !== expectedNonce) {
+    throw new TypeError("Proximus TEE nonce mismatch");
+  }
+  if (typeof c.server_nonce !== "string" || !/^[0-9a-f]{64}$/.test(c.server_nonce)) {
+    throw new TypeError("Invalid Proximus TEE server_nonce");
+  }
+  if (typeof c.expires_at !== "string" || !RFC3339_RE.test(c.expires_at)) {
+    throw new TypeError("Invalid Proximus TEE expires_at");
+  }
+  if (!RFC3339_UTC_RE.test(validUntil)) {
+    throw new TypeError("Invalid Proximus TEE valid_until");
+  }
+  if (
+    typeof e.verified_at !== "number" ||
+    !Number.isSafeInteger(e.verified_at) ||
+    e.verified_at <= 0 ||
+    e.verified_at > nowMs + 5_000
+  ) {
+    throw new TypeError("Invalid or future verified_at timestamp");
+  }
+  const expiresAtMs = Date.parse(c.expires_at);
+  const validUntilMs = Date.parse(validUntil);
+  if (!Number.isFinite(expiresAtMs) || !Number.isFinite(validUntilMs)) {
+    throw new TypeError("Invalid Proximus TEE timestamp");
+  }
+  const expectedExpiry = Math.min(expiresAtMs, e.verified_at + 60_000);
+  if (expectedExpiry <= nowMs || validUntilMs !== expectedExpiry) {
+    throw new TypeError("Proximus TEE receipt is expired or has inconsistent valid_until");
+  }
+  if (e.gpu_cc !== true || e.debug !== false || e.tls_in_guest !== true || e.operator_access !== false) {
+    throw new TypeError("Proximus TEE receipt failed hardware isolation assertions");
+  }
+
+  const report = createHash("sha512")
+    .update(
+      JSON.stringify([
+        c.version,
+        c.workspace_id,
+        c.assignment_id,
+        expectedNonce,
+        c.server_nonce,
+        c.hostname,
+        c.tls_spki_sha256,
+        c.image_digest,
+        c.manifest_sha256,
+        c.cpu,
+        c.measurement,
+        c.verifier_ed25519,
+        c.expires_at,
+      ]),
+    )
+    .digest("hex");
+  if (c.report_data !== report) {
+    throw new TypeError("Proximus TEE report_data mismatch");
+  }
+  const gpuNonce = createHash("sha256").update(Buffer.from(report, "hex")).digest("hex");
+  if (c.gpu_nonce !== gpuNonce) {
+    throw new TypeError("Proximus TEE gpu_nonce mismatch");
+  }
+
+  const cpu = decodeStrictBase64(e.cpu_quote, PROXIMUS_MAX_EVIDENCE_B64, "cpu_quote");
+  const gpu = decodeStrictBase64(e.gpu_evidence, PROXIMUS_MAX_EVIDENCE_B64, "gpu_evidence");
+  if (typeof e.signature !== "string" || e.signature.length !== 88) {
+    throw new TypeError("Invalid Proximus TEE verifier signature length");
+  }
+  const sig = decodeStrictBase64(e.signature, 88, "signature");
+  if (sig.length !== 64) {
+    throw new TypeError("Invalid Proximus TEE verifier signature byte length");
+  }
+  const cpuQuoteSha256 = createHash("sha256").update(cpu).digest("hex");
+  const gpuEvidenceSha256 = createHash("sha256").update(gpu).digest("hex");
+
+  const verdictMessage = Buffer.from(
+    JSON.stringify([
+      c.version,
+      report,
+      gpuNonce,
+      e.verified_at,
+      cpuQuoteSha256,
+      gpuEvidenceSha256,
+      true,
+      false,
+      true,
+      false,
+    ]),
+  );
+  const verifierKey = createPublicKey({
+    format: "jwk",
+    key: {
+      kty: "OKP",
+      crv: "Ed25519",
+      x: Buffer.from(policy.verifier_ed25519, "hex").toString("base64url"),
+    },
+  });
+  if (!verifyCryptoSignature(null, verdictMessage, verifierKey, sig)) {
+    throw new TypeError("Proximus TEE verifier signature invalid");
+  }
+
+  if (policy.cpu === "sev-snp") {
+    if (cpu.length < 192) throw new TypeError("SEV-SNP CPU quote truncated");
+    if (cpu.subarray(80, 144).toString("hex") !== report) {
+      throw new TypeError("SEV-SNP quote report_data mismatch");
+    }
+    if (cpu.subarray(144, 192).toString("hex") !== policy.measurement) {
+      throw new TypeError("SEV-SNP quote measurement mismatch");
+    }
+    if ((cpu.readUInt32LE(8) & (1 << 19)) !== 0) {
+      throw new TypeError("SEV-SNP quote has debug bit enabled");
+    }
+  } else {
+    if (cpu.length < 2) throw new TypeError("TDX CPU quote truncated");
+    const ver = cpu.readUInt16LE(0);
+    if (ver !== 4 && ver !== 5) throw new TypeError("Unsupported TDX quote version");
+    const body = ver === 5 ? 54 : 48;
+    if (cpu.length < body + 584) throw new TypeError("TDX CPU quote truncated");
+    if (cpu.subarray(body + 520, body + 584).toString("hex") !== report) {
+      throw new TypeError("TDX quote report_data mismatch");
+    }
+    if (cpu.subarray(body + 136, body + 184).toString("hex") !== policy.measurement) {
+      throw new TypeError("TDX quote measurement mismatch");
+    }
+    if ((cpu[body + 120] & 1) !== 0) {
+      throw new TypeError("TDX quote has debug attribute enabled");
+    }
+  }
+
+  return {
+    cpu: policy.cpu,
+    measurement: policy.measurement,
+    imageDigest: policy.image_digest,
+    manifestSha256: policy.manifest_sha256,
+    tlsSpkiSha256: policy.tls_spki_sha256,
+    verifierEd25519: policy.verifier_ed25519,
+    reportData: report,
+    gpuNonce,
+    cpuQuoteSha256,
+    gpuEvidenceSha256,
+    verifiedAtMs: e.verified_at,
+    validUntilMs,
+  };
 }

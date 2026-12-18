@@ -58,6 +58,11 @@ const program = Effect.gen(function* () {
         return yield* Effect.fail(new Error("Disable core dumps before starting the enclave API"));
       }
       if ("backend" in manifest.privacy) {
+        if (manifest.privacy.backend === "proximus") {
+          return yield* Effect.fail(
+            new Error("Proximus TEE routes must be served via `untethered-router serve --proximus` with direct TLS 1.3"),
+          );
+        }
         const scope = {
           network: env("ROUTER_CHAIN_GENESIS"), program: env("ROUTER_PROGRAM_ID"),
           manifestHash: hashManifest(manifest).toString("hex"),
